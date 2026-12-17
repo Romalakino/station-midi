@@ -41,7 +41,23 @@ tail -n 50 /tmp/soloist.log
 
 **Если не помогло:** проверьте, что в `/etc/asound.conf` действительно `ipc_key 1024`, что `ALSA_PLUGIN_DIR=/data/opt/soloist/lib64/alsa-lib` задан в `start.sh`/`soloist-service.sh`, и что в `/tmp/soloist-bridge.log` нет сообщений `Alice TTS cancelled: ALSA SHM still present`. В крайнем случае `sh /etc/init.d/S99spotify-connect restart` и повторный `heal-audio`.
 
-## 2. На «привет» Алиса издаёт звук, но не говорит / уходит не туда
+## 2. «Сейчас не получилось получить ответ локальной модели» на длинный вопрос
+
+**Симптом:** на вопрос модель отвечает фразой «Сейчас не получилось получить ответ локальной модели.», хотя прокси вернул HTTP 200.
+
+**Причина:** модель `deepseek-v4.1-flash` возвращает `reasoning_content`, который расходует лимит `max_tokens`. В коде Chat Completions по умолчанию стоит `max_tokens: 1024`; на некоторых вопросах reasoning занимает весь бюджет, приходит `finish_reason: "length"` с пустым `content`, и Quasar Bridge считает это ошибкой. Проверено запросом с тем же контекстом: один из 4 запросов вернул `finish_reason=length`, `content_len=0`, `reason_len=3172`.
+
+**Что сделано:** в `device/data/opt/quasar-bridge/config.json` в `llm_chat_parameters` добавлено `"max_tokens": 4096` (рядом с `reasoning_effort: minimal`). После перезапуска 4 повторных запроса подряд завершились `finish_reason=stop` с нормальным ответом.
+
+**Проверка:**
+
+```sh
+grep -A4 '"llm_chat_parameters"' /data/opt/quasar-bridge/config.json
+# ожидается max_tokens: 4096
+sh /data/opt/quasar-bridge/app/control.sh restart
+```
+
+## 3. На «привет» Алиса издаёт звук, но не говорит / уходит не туда
 
 **Симптом:** на «Алиса, привет» колонка играет звук («Окей, поехали.»), но не произносит ответ; раньше ASR также мог расслышать «свет» или «чай».
 
@@ -60,7 +76,7 @@ sh /data/opt/quasar-bridge/app/start.sh -query "Привет"
 
 Если снова хочется отправлять приветствия в Яндекс — сначала уберите/отключите IoT-сценарий в Яндекс приложении (Умный дом → Сценарии), иначе звук без речи вернётся.
 
-## 3. LLM отвечает про умный дом (умный дом отключён)
+## 4. LLM отвечает про умный дом (умный дом отключён)
 
 **Симптом:** на «Алиса, выключи свет в спальне» или «горит ли свет?» отвечает LLM текстом, а не Алиса/Home Assistant; устройства не переключаются.
 
@@ -78,7 +94,7 @@ sh /data/opt/quasar-bridge/app/start.sh -query "Привет"
   3. перезапустить QB и проверить: `sh /data/opt/quasar-bridge/app/control.sh check-backends` (должно показать `Home Assistant: N entities`).
 - Проверить текущий статус: `wget -qO- http://127.0.0.1:8443/healthz` — поле `home_assistant_enabled` должно быть `false` (сейчас так и есть).
 
-## 4. 401 от AgentRouter
+## 5. 401 от AgentRouter
 
 **Симптом:** в логах QB `LLM check failed` / `LLM returned ...` / HTTP 401; голосовой ответ не приходит или приходит ошибка.
 
@@ -109,7 +125,7 @@ curl -sS -D- http://192.168.1.237:18090/v1/chat/completions \
 3. На колонке: `sh /data/opt/quasar-bridge/app/control.sh check-backends` (проверка LLM) и `tail -n 50 /data/opt/quasar-bridge/service.log`.
 4. Если 401 остаётся при рабочем прокси — проверьте ключ/баланс в AgentRouter; прокси не подменяет `Authorization`.
 
-## 5. MCP недоступен (прокси `192.168.1.147:11085`)
+## 6. MCP недоступен (прокси `192.168.1.147:11085`)
 
 **Симптом:** LLM отвечает без веб-поиска; в логах QB `mcp_server ... ready=false`, `MCP check failed`, `MCP connection or initialization failed`; `web_search`/`web_fetch` отсутствуют.
 
@@ -142,7 +158,7 @@ sh /data/opt/quasar-bridge/app/start.sh -check-mcp
 3. Перезапустить QB (`sh /data/opt/quasar-bridge/app/control.sh restart`) и проверить `-check-mcp` / `/healthz` (`mcp_servers_configured`).
 4. Если MCP недоступен временно, LLM всё равно отвечает без инструментов — это штатный degrade; при постоянной ошибке проверьте прокси/файрвол.
 
-## 6. Soloist не ищет треки (fallback `spotify-search-helper :18091`)
+## 7. Soloist не ищет треки (fallback `spotify-search-helper :18091`)
 
 **Симптом:** голосовая команда «включи песню …» не запускает трек; в `/tmp/soloist-search.log` есть `[search] Spotify API keys not set; trying fallback search helper`, затем `Missing Spotify API keys and fallback helper failed` или `not found`.
 
@@ -170,7 +186,7 @@ tail -n 80 /tmp/soloist-search.log
 4. Помощник ищет через `web_search` (`site:open.spotify.com ...`) и выбирает кандидата по названию; для редких/неоднозначных запросов возможен `404 not found` — сформулируйте точнее или добавьте ключи Spotify Web API в `spotify_api.conf` (тогда fallback не используется).
 5. Перезапустите сервис после правок: `sudo systemctl restart spotify-search-helper`.
 
-## 7. Предупреждение `wrong ELF class`
+## 8. Предупреждение `wrong ELF class`
 
 **Симптом:** в логах/консоли встречается `wrong ELF class: ELFCLASS32/ELFCLASS64` при запуске `soloist`, `soloist-cli` или системных утилит.
 
@@ -190,7 +206,7 @@ echo "$LD_LIBRARY_PATH | $LD_PRELOAD"       # не должно быть гло�
 - Если предупреждение идёт от системной утилиты — проверьте, что вы не запускаете её через 32-битный загрузчик/Entware-окружение; для `soloist` используйте только его `bin/` и `lib64/`.
 - Само по себе предупреждение от неиспользуемого пути обычно не ломает звук, но лучше устранить причину: смешение библиотек часто приводит к `snd_pcm_open` ошибкам и конфликту dmix.
 
-## 8. Логи и статусы
+## 9. Логи и статусы
 
 ### Колонка
 
@@ -236,7 +252,7 @@ ss -ltnp | grep -E '18090|18091'
 curl -fsS http://127.0.0.1:18091/health
 ```
 
-## 9. Откат изменений
+## 10. Откат изменений
 
 Перед откатом сохраните текущие рабочие файлы/конфиги (особенно `runtime.env`, `spotify_api.conf`, `config.env`, `start.sh` с ключом).
 

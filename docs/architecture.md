@@ -86,7 +86,7 @@ QB передаёт исходный запрос/`ContinueRequest` в Янде�
    - URL: `llm_base_url = http://192.168.1.237:18090/v1`;
    - модель: `deepseek-v4.1-flash`;
    - заголовок `Authorization: Bearer $QUASAR_LLM_API_KEY` (ключ берётся из окружения `runtime.env`);
-   - параметры: `temperature: 0`, `max_tokens: 1024`, `llm_chat_parameters: {"reasoning_effort":"minimal"}`, `parallel_tool_calls: false`.
+   - параметры: `temperature: 0`, `max_tokens: 4096` (переопределён через `llm_chat_parameters`, иначе код ставит 1024), `llm_chat_parameters: {"reasoning_effort":"minimal","max_tokens":4096}`, `parallel_tool_calls: false`.
 3. Запрос попадает в **agentrouter-ua-proxy** (`services/agentrouter-ua-proxy/agentrouter-ua-proxy.py`), который удаляет hop-by-hop заголовки, принудительно ставит `User-Agent: opencode/2.3.2` и `Host: agentrouter.org`, открывает TLS к `agentrouter.org:443` и возвращает ответ. Это обходит 401 от AgentRouter для нестандартных/пустых User-Agent.
 4. **Инструменты:** в `assistant_tools` включён только MCP-сервер `parallel` (`streamable_http`, `https://mcp.parallel.ai/mcp`, `allowed_tools: ["web_search","web_fetch"]`, `timeout_ms: 20000`, `max_result_chars: 4000`). Встроенные `web`, `history`, `time`, `play_sound`, `updates`, `configuration` в конфиге выключены. MCP-сессия создаётся на один ответ, discovery ограничен таймаутом, ошибка MCP убирает только его инструменты. HTTP-запросы к MCP идут через `HTTPS_PROXY=http://192.168.1.147:11085`; `NO_PROXY` исключает localhost, LAN и домены Яндекса.
 5. Агент может выполнить до 3 раундов и до 4 вызовов инструментов; одинаковые не-read-only вызовы в рамках одного ответа дедуплицируются. Ответ проходит проверку на служебную разметку (`ValidateAnswer`), Markdown/теги не должны попасть в озвучку.

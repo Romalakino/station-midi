@@ -190,7 +190,12 @@ playback (`e.Playback`), затем правила; если правила не
 - `llm_model`: `deepseek-v4.1-flash`.
 - `llm_api`: `chat_completions`.
 - `llm_reasoning_effort` пуст, но задан `llm_chat_parameters`:
-  `{"reasoning_effort": "minimal"}` — передаётся в теле Chat Completions.
+  `{"reasoning_effort": "minimal", "max_tokens": 4096}` — передаётся в теле
+  Chat Completions. `max_tokens` здесь важен: модель возвращает
+  `reasoning_content`, который расходует бюджет токенов, и при дефолтных
+  1024 токенах иногда приходит `finish_reason: "length"` с пустым `content`
+  (Quasar Bridge считает это ошибкой и озвучивает «Сейчас не получилось
+  получить ответ локальной модели.»).
 - `llm_max_output_tokens`: `4096`, `llm_tts_markup`: `false`.
 - `llm_strip_prefixes`: «спроси у нейросети», «спроси нейросеть»,
   «спроси у своей модели», «спроси свою модель», «спроси модель» — снимаются

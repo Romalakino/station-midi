@@ -23,7 +23,8 @@
  "llm_max_output_tokens": 4096,
  "llm_hosted_tools": [],
  "llm_chat_parameters": {
-  "reasoning_effort": "minimal"
+  "reasoning_effort": "minimal",
+  "max_tokens": 4096
  },
  "listen_after_reply": true,
  "local_progress": {
