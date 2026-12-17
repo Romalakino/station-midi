@@ -127,6 +127,8 @@ soloist doctor
 - для радио (`RADIO=1`) `spotify:track:<id>` преобразуется в `spotify:station:track:<id>`, иначе ошибка «No usable radio seed track»;
 - найденный URI передаётся в `dispatch_play_fx` (обычное воспроизведение/очередь/remote), при неудаче — TTS-ошибка `cfg`, LED-анимация `err`, код выхода `1`.
 
+**Свой плейлист / любимое:** фразы «мой плейлист», «моя музыка», «мои треки», «мои песни», «любимое», «моё любимое», «мои любимые», «любимая музыка» (а также «любимые треки», «мне нравится», «избранное») ведут в ветку favorites: `search_and_play.sh` читает `/data/opt/soloist/data/favorites.uri` и играет указанный плейлист через `dispatch_play_fx`. Сейчас там прописан публичный плейлист пользователя `spotify:playlist:10bkfLzRxeU3CwDHsVAaXt` («музыка»); файл лежит в `device/data/opt/soloist/data/favorites.uri`.
+
 Сервис `services/spotify-search-helper/spotify-search-helper.py`:
 
 - Python HTTP-сервер (ThreadingHTTPServer), по умолчанию слушает `0.0.0.0:18091` (`SPOTIFY_HELPER_LISTEN`);
