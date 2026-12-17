@@ -1,0 +1,244 @@
+diff --git a/cmd/quasar-bridge/main.go b/cmd/quasar-bridge/main.go
+index 567e93a..b72d6d5 100644
+--- a/cmd/quasar-bridge/main.go
++++ b/cmd/quasar-bridge/main.go
+@@ -27,6 +27,7 @@ import (
+ 	"quasarbridge/internal/dialogue"
+ 	"quasarbridge/internal/home"
+ 	"quasarbridge/internal/journal"
++	"quasarbridge/internal/ledring"
+ 	"quasarbridge/internal/llm"
+ 	"quasarbridge/internal/update"
+ 	"quasarbridge/internal/wire"
+@@ -66,6 +67,7 @@ func main() {
+ 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(os.Stderr, diagnosticLogs), nil))
+ 	slog.SetDefault(logger)
+ 	slog.Info("quasar-bridge starting", "version", update.Version)
++	ledring.Heal()
+ 	cfg, err := readConfigForCommand(*path, *listModels || *chatGPTAuth != "")
+ 	if err != nil {
+ 		slog.Error("configuration rejected", "error", err)
+diff --git a/internal/assistant/agent.go b/internal/assistant/agent.go
+index 8efef0c..16256b4 100644
+--- a/internal/assistant/agent.go
++++ b/internal/assistant/agent.go
+@@ -10,6 +10,7 @@ import (
+ 	"time"
+ 	"uuid"
+ 
++	"quasarbridge/internal/ledring"
+ 	"quasarbridge/internal/llm"
+ 	"quasarbridge/internal/update"
+ )
+@@ -49,6 +50,7 @@ func (a *Agent) CompleteDialogue(ctx context.Context, messages []llm.Message, pr
+ 	return answer, private, err
+ }
+ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured bool, historyRead *bool) (string, error) {
++	ledring.Set("white")
+ 	if structured {
+ 		return "", errors.New("assistant tools do not support structured planning")
+ 	}
+@@ -182,6 +184,10 @@ func (a *Agent) execute(ctx context.Context, call llm.ToolCall, historyRead *boo
+ 		return llm.Message{}, err
+ 	}
+ 	start := time.Now()
++	if strings.Contains(call.Function.Name, "web_search") || strings.Contains(call.Function.Name, "web_fetch") {
++		ledring.Set("blue")
++		defer ledring.Set("white")
++	}
+ 	var result any
+ 	var err error
+ 	if *historyRead && !a.allowedAfterHistory(call.Function.Name) {
+diff --git a/internal/bridge/engine.go b/internal/bridge/engine.go
+index 3246be3..3fad232 100644
+--- a/internal/bridge/engine.go
++++ b/internal/bridge/engine.go
+@@ -99,7 +99,8 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
+ 		}
+ 		return Resolution{Route: "llm", Answer: "Начинаем новый разговор."}, nil
+ 	}
+-	if (route != "llm" && route != "home") || (snapshot.Route != "" && snapshot.Route != route) {
++	preserveDialogue := route == "yandex" && playback.Command(text) != ""
++	if !preserveDialogue && ((route != "llm" && route != "home") || (snapshot.Route != "" && snapshot.Route != route)) {
+ 		if !e.dialogue().Clear(ctx, ticket) {
+ 			return Resolution{Route: route}, context.Canceled
+ 		}
+diff --git a/internal/bridge/native.go b/internal/bridge/native.go
+index 543f9d7..3b240c8 100644
+--- a/internal/bridge/native.go
++++ b/internal/bridge/native.go
+@@ -27,6 +27,7 @@ import (
+ 	"google.golang.org/protobuf/proto"
+ 
+ 	"quasarbridge/internal/dialogue"
++	"quasarbridge/internal/ledring"
+ 	"quasarbridge/internal/reply"
+ 	"quasarbridge/internal/sound"
+ 	"quasarbridge/internal/wire"
+@@ -143,7 +144,11 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
+ 		}
+ 		timestamps := stat.GetTimestamps()
+ 		reported := func(value string) bool { return value != "" && value != "0" }
+-		slog.Info("native_playback_status", "request", requestTag(stat.GetRequestMessageId()), "error_class", kind, "playback_reported", reported(timestamps.GetOnSoundPlayerBeginTime()) || reported(timestamps.GetOnPlayerBegin()), "finished_reported", reported(timestamps.GetOnSoundPlayerEndTime()) || reported(timestamps.GetOnPlayerEnd()))
++		finished := reported(timestamps.GetOnSoundPlayerEndTime()) || reported(timestamps.GetOnPlayerEnd())
++		slog.Info("native_playback_status", "request", requestTag(stat.GetRequestMessageId()), "error_class", kind, "playback_reported", reported(timestamps.GetOnSoundPlayerBeginTime()) || reported(timestamps.GetOnPlayerBegin()), "finished_reported", finished)
++		if finished {
++			ledring.Release()
++		}
+ 	}
+ 	var req *request.TAliceRequestProto
+ 	switch f.Kind() {
+@@ -220,6 +225,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
+ 					delete(n.streams, stream)
+ 				}
+ 			}
++			ledring.Release()
+ 		})
+ 		n.requests[id] = p
+ 		n.mu.Unlock()
+@@ -263,6 +269,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
+ 			p.canceled = true
+ 			p.cancel()
+ 			ttsID = p.ttsID
++			ledring.Release()
+ 		}
+ 		n.mu.Unlock()
+ 		if ttsID != "" {
+@@ -586,7 +593,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
+ 			if routed, ok := n.resolver.(RoutedResolver); ok {
+ 				decision := routed.Decide(p.ctx, text)
+ 				n.mu.Lock()
+-				p.listenOnStreamStart = decision.Source == "dialogue_retry"
++				p.listenOnStreamStart = decision.Source == "dialogue_retry" || decision.Route == "llm"
+ 				n.mu.Unlock()
+ 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source)
+ 				stop := func() {}
+@@ -600,6 +607,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
+ 			}
+ 		}
+ 		if p.ctx.Err() != nil {
++			ledring.Release()
+ 			return
+ 		}
+ 		if errors.Is(err, context.Canceled) {
+@@ -608,6 +616,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
+ 		}
+ 		if err != nil {
+ 			n.discardSound(p)
++			ledring.Release()
+ 			if result.Route == "recovery" {
+ 				slog.Warn("native_recovery_failed", "request", requestTag(p.id), "error", err)
+ 				result.Answer = "Не удалось запланировать аварийное восстановление. Проверьте журнал Quasar Bridge и выполните восстановление по SSH."
+@@ -629,6 +638,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
+ 		n.mu.Lock()
+ 		if p.canceled {
+ 			n.mu.Unlock()
++			ledring.Release()
+ 			return
+ 		}
+ 		if n.OnRoute != nil {
+@@ -670,6 +680,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
+ 		}
+ 		if err := n.reply(p, result); err != nil {
+ 			slog.Warn("native_reply_failed", "request", requestTag(p.id))
++			ledring.Release()
+ 		}
+ 	})
+ }
+@@ -789,5 +800,6 @@ func (n *Native) discardStale(p *nativeRequest) {
+ 	p.canceled = true
+ 	p.cancel()
+ 	n.mu.Unlock()
++	ledring.Release()
+ 	_ = n.sendCancel(n.ctx, p.id)
+ }
+diff --git a/internal/ledring/ledring.go b/internal/ledring/ledring.go
+new file mode 100644
+index 0000000..fa66033
+--- /dev/null
++++ b/internal/ledring/ledring.go
+@@ -0,0 +1,84 @@
++package ledring
++
++import (
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"sync"
++)
++
++const (
++	ledsRoot = "/sys/class/leds"
++	ringTrigger = "ledfb-ring"
++)
++
++var mu sync.Mutex
++
++// Set drives the ring LED directly through sysfs. Writing brightness detaches
++// the kernel ledfb-ring trigger, so callers must eventually call Release.
++func Set(color string) {
++	var r, g, b byte
++	switch color {
++	case "white":
++		r, g, b = 255, 255, 255
++	case "blue":
++		r, g, b = 0, 80, 255
++	default:
++		r, g, b = 0, 0, 0
++	}
++	mu.Lock()
++	defer mu.Unlock()
++	for _, trigger := range ringFiles("trigger") {
++		_ = os.WriteFile(trigger, []byte("none"), 0644)
++	}
++	writeBrightness(r, g, b)
++}
++
++// Release clears all ring channels and restores the ledfb-ring trigger so maind
++// can draw to the ring again.
++func Release() {
++	mu.Lock()
++	defer mu.Unlock()
++	writeBrightness(0, 0, 0)
++	for _, trigger := range ringFiles("trigger") {
++		_ = os.WriteFile(trigger, []byte(ringTrigger), 0644)
++	}
++}
++
++// Heal restores the trigger at startup if any ring channel lost it.
++func Heal() {
++	for _, trigger := range ringFiles("trigger") {
++		data, err := os.ReadFile(trigger)
++		if err != nil {
++			continue
++		}
++		if strings.Contains(string(data), "[none]") {
++			Release()
++			return
++		}
++	}
++}
++
++func writeBrightness(r, g, b byte) {
++	for _, path := range ringFiles("brightness") {
++		name := filepath.Base(filepath.Dir(path))
++		var val byte
++		switch {
++		case strings.Contains(name, ":red:"):
++			val = r
++		case strings.Contains(name, ":green:"):
++			val = g
++		case strings.Contains(name, ":blue:"):
++			val = b
++		default:
++			continue
++		}
++		_ = os.WriteFile(path, []byte(strconv.Itoa(int(val))), 0644)
++	}
++}
++
++func ringFiles(attr string) []string {
++	paths, _ := filepath.Glob(filepath.Join(ledsRoot, "cucumber:*:ring*", attr))
++	return paths
++}

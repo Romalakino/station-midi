@@ -1,0 +1,296 @@
+--- soloist/upstream-original/soloist-bridge.c	2026-12-05 09:23:48.000000000 +0300
++++ soloist/src/soloist-bridge.c	2026-12-17 22:05:22.000000000 +0300
+@@ -308,7 +308,9 @@
+ static int spotify_is_active = 0;
+ static int spotify_device_is_active = 0; // 1 = this speaker is active Spotify Connect device
+ static int yandex_music_active = 0;      // 1 = user handed playback to Yandex Music / Radio
++static int quasar_media_state = 0;       // 0=idle, 1=paused, 2=native media playing (Yandex Music / Radio / BT)
+ static int64_t yandex_music_handoff_ms = 0; // timestamp of explicit handoff to Yandex Music
++static int64_t last_yandex_deactivate_ms = 0;
+ #define VOICE_MODE_SPOTIFY 0
+ #define VOICE_MODE_YANDEX  1
+ #define VOICE_MODE_REMOTE  2
+@@ -332,6 +334,24 @@
+ #include "quasar-ipc.h"
+ #include "quasar-volume.h"
+ 
++static void remove_phrase(char *buf, const char *needle) {
++    unsigned long nlen = str_len(needle);
++    if (!buf || !nlen) return;
++    char *src = buf;
++    char *dst = buf;
++    while (*src) {
++        unsigned long left = str_len(src);
++        if (left >= nlen && mem_equal(src, needle, nlen)) {
++            src += nlen;
++            while (*src == ' ') src++;
++            if (dst > buf && dst[-1] != ' ' && *src) *dst++ = ' ';
++            continue;
++        }
++        *dst++ = *src++;
++    }
++    *dst = 0;
++}
++
+ static int is_yam_mode = 0;
+ static char g_ctrl_sh[320] = {0};
+ static char g_censor_path[320] = {0};
+@@ -532,6 +552,14 @@
+ static void run_toggle(void) { run_controller("toggle", 0); }
+ static void run_search_and_play(const char *query) { run_controller("search", query); }
+ 
++static int64_t last_audio_heal_ms = 0;
++static void heal_audio_for_spotify(void) {
++    int64_t n = now_ms();
++    if (last_audio_heal_ms != 0 && n - last_audio_heal_ms < 3000) return;
++    last_audio_heal_ms = n;
++    run_controller("heal-audio", 0);
++}
++
+ #ifndef LED_FX_NONE
+ #define LED_FX_NONE   0
+ #define LED_FX_PLAY   1
+@@ -546,17 +574,20 @@
+ static int led_fx_is_skip_recent_impl(int64_t now);
+ static int led_fx_is_play_recent_impl(int64_t now);
+ static int led_fx_active_type_impl(void);
++static void set_led_color_mode_impl(int mode);
+ static inline void led_fx_trigger(int fx_type) { led_fx_trigger_impl(fx_type); }
+ static inline void led_fx_clear(void) { led_fx_clear_impl(); }
+ static inline int led_fx_is_skip_recent(int64_t now) { return led_fx_is_skip_recent_impl(now); }
+ static inline int led_fx_is_play_recent(int64_t now) { return led_fx_is_play_recent_impl(now); }
+ static inline int led_fx_active_type(void) { return led_fx_active_type_impl(); }
++static inline void set_led_mode_color(int mode) { set_led_color_mode_impl(mode); }
+ #else
+ static inline void led_fx_trigger(int fx_type) { (void)fx_type; }
+ static inline void led_fx_clear(void) {}
+ static inline int led_fx_is_skip_recent(int64_t now) { (void)now; return 0; }
+ static inline int led_fx_is_play_recent(int64_t now) { (void)now; return 0; }
+ static inline int led_fx_active_type(void) { return LED_FX_NONE; }
++static inline void set_led_mode_color(int mode) { (void)mode; }
+ #endif
+ #endif
+ 
+@@ -635,9 +666,11 @@
+             int in_handoff_grace = (yandex_music_active && yandex_music_handoff_ms > 0 &&
+                                     ws_now >= yandex_music_handoff_ms &&
+                                     (ws_now - yandex_music_handoff_ms) < 5000);
+-            if (spotify_device_is_active && !in_handoff_grace) {
++            if (spotify_device_is_active && !in_handoff_grace && voice_mode != VOICE_MODE_YANDEX) {
+                 yandex_music_active = 0;
+                 yandex_music_handoff_ms = 0;
++                set_led_mode_color(4);
++                heal_audio_for_spotify();
+             }
+             if (spotify_device_is_active && led_fx_active_type() == LED_FX_SEARCH) {
+                 led_fx_trigger(LED_FX_PLAY);
+@@ -660,6 +693,15 @@
+         }
+     }
+ 
++    if (voice_mode == VOICE_MODE_YANDEX && spotify_device_is_active) {
++        int64_t dn = now_ms();
++        if (last_yandex_deactivate_ms == 0 || dn - last_yandex_deactivate_ms > 3000) {
++            last_yandex_deactivate_ms = dn;
++            log_msg("[bridge] Yandex mode: deactivating Spotify\n");
++            run_soloist_cmd("deactivate");
++        }
++    }
++
+     uint64_t dur = 0;
+     if (json_find_uint64(json, "duration_ms", &dur)) {
+         if (dur > 0) track_duration_ms = dur;
+@@ -830,13 +872,16 @@
+ 
+ static void apply_voice_mode(int new_mode) {
+     if (new_mode < VOICE_MODE_SPOTIFY || new_mode > VOICE_MODE_REMOTE) return;
++    int prev_mode = voice_mode;
+     voice_mode = new_mode;
+     persist_voice_mode(new_mode);
+     if (new_mode == VOICE_MODE_YANDEX) {
+         int was_local = (spotify_device_is_active || spotify_is_active);
+         yandex_music_active = 1;
+         yandex_music_handoff_ms = now_ms();
++        last_yandex_deactivate_ms = yandex_music_handoff_ms;
+         spotify_is_active = 0;
++        set_led_mode_color(7); /* yellow = Yandex Music */
+         led_fx_clear();
+         log_msg("[bridge] Voice mode -> yandex\n");
+         if (was_local) run_soloist_cmd("deactivate");
+@@ -844,11 +889,17 @@
+         yandex_music_active = 0;
+         yandex_music_handoff_ms = 0;
+         spotify_is_active = 0;
++        set_led_mode_color(2); /* cyan = remote */
+         log_msg("[bridge] Voice mode -> remote\n");
+     } else {
+         yandex_music_active = 0;
+         yandex_music_handoff_ms = 0;
++        set_led_mode_color(4); /* green = Spotify */
++        heal_audio_for_spotify();
+         log_msg("[bridge] Voice mode -> spotify\n");
++        if (prev_mode != VOICE_MODE_SPOTIFY && current_track_uri[0] != 0) {
++            run_soloist_cmd("activate");
++        }
+     }
+ }
+ 
+@@ -894,6 +945,19 @@
+         return;
+     }
+ 
++    if (str_contains(lower_buf, "спотифай") || str_contains(lower_buf, "spotify")) {
++        if (voice_mode == VOICE_MODE_YANDEX) {
++            log_msg("[bridge] Explicit Spotify request in Yandex mode, switching to Spotify\n");
++            apply_voice_mode(VOICE_MODE_SPOTIFY);
++        }
++        remove_phrase(lower_buf, "в спотифай");
++        remove_phrase(lower_buf, "в spotify");
++        remove_phrase(lower_buf, "на спотифай");
++        remove_phrase(lower_buf, "на spotify");
++        remove_phrase(lower_buf, "спотифай");
++        remove_phrase(lower_buf, "spotify");
++    }
++
+     if (voice_mode == VOICE_MODE_YANDEX) {
+         log_msg("[bridge] Yandex mode active, leaving voice command to Alice\n");
+         return;
+@@ -908,8 +972,10 @@
+         } else {
+             yandex_music_active = 0;
+             yandex_music_handoff_ms = 0;
++            set_led_mode_color(4);
+         }
+         spotify_is_active = 1;
++        heal_audio_for_spotify();
+         led_fx_trigger(LED_FX_PLAY);
+         run_soloist_cmd("activate");
+         return;
+@@ -923,6 +989,7 @@
+             yandex_music_active = 1;
+             yandex_music_handoff_ms = now_ms();
+             spotify_is_active = 0;
++            set_led_mode_color(7);
+             led_fx_clear();
+             if (was_local) {
+                 run_soloist_cmd("deactivate");
+@@ -933,7 +1000,11 @@
+         trigger_alice_suppression(quasar_fd, 5000);
+         yandex_music_active = 0;
+         yandex_music_handoff_ms = 0;
+-        if (voice_mode != VOICE_MODE_REMOTE) spotify_is_active = 1;
++        set_led_mode_color(voice_mode == VOICE_MODE_REMOTE ? 2 : 4);
++        if (voice_mode != VOICE_MODE_REMOTE) {
++            spotify_is_active = 1;
++            heal_audio_for_spotify();
++        }
+         led_fx_trigger(LED_FX_SEARCH);
+         if (voice_mode == VOICE_MODE_REMOTE) run_controller("search-remote", lower_buf);
+         else run_search_and_play(lower_buf);
+@@ -951,6 +1022,7 @@
+         yandex_music_active = 1;
+         yandex_music_handoff_ms = now_ms();
+         spotify_is_active = 0;
++        set_led_mode_color(7);
+         led_fx_clear();
+         if (was_local) {
+             run_soloist_cmd("deactivate");
+@@ -1032,7 +1104,11 @@
+         trigger_alice_suppression(quasar_fd, 4000);
+         yandex_music_active = 0;
+         yandex_music_handoff_ms = 0;
+-        if (voice_mode != VOICE_MODE_REMOTE) spotify_is_active = 1;
++        set_led_mode_color(voice_mode == VOICE_MODE_REMOTE ? 2 : 4);
++        if (voice_mode != VOICE_MODE_REMOTE) {
++            spotify_is_active = 1;
++            heal_audio_for_spotify();
++        }
+         led_fx_trigger(LED_FX_SEARCH);
+         run_controller("enqueue", queue_query);
+         return;
+@@ -1187,7 +1263,11 @@
+             trigger_alice_suppression(quasar_fd, 2500);
+             yandex_music_active = 0;
+             yandex_music_handoff_ms = 0;
+-            if (voice_mode != VOICE_MODE_REMOTE) spotify_is_active = 1;
++            set_led_mode_color(voice_mode == VOICE_MODE_REMOTE ? 2 : 4);
++            if (voice_mode != VOICE_MODE_REMOTE) {
++                spotify_is_active = 1;
++                heal_audio_for_spotify();
++            }
+             led_fx_trigger(LED_FX_PLAY);
+             if (voice_mode == VOICE_MODE_REMOTE) run_controller("search-remote", "включи музыку");
+             else run_search_and_play("включи музыку");
+@@ -1306,7 +1386,11 @@
+         trigger_alice_suppression(quasar_fd, 5000);
+         yandex_music_active = 0;
+         yandex_music_handoff_ms = 0;
+-        if (voice_mode != VOICE_MODE_REMOTE) spotify_is_active = 1;
++        set_led_mode_color(voice_mode == VOICE_MODE_REMOTE ? 2 : 4);
++        if (voice_mode != VOICE_MODE_REMOTE) {
++            spotify_is_active = 1;
++            heal_audio_for_spotify();
++        }
+         led_fx_trigger(LED_FX_SEARCH);
+ 
+         log_msg("[bridge] Action: SEARCH & PLAY query='");
+@@ -1481,6 +1565,11 @@
+     if (voice_mode == VOICE_MODE_YANDEX) {
+         yandex_music_active = 1;
+         yandex_music_handoff_ms = 0;
++        set_led_mode_color(7);
++    } else if (voice_mode == VOICE_MODE_REMOTE) {
++        set_led_mode_color(2);
++    } else {
++        set_led_mode_color(4);
+     }
+ }
+ 
+@@ -1525,16 +1614,26 @@
+             }
+             if (quasar_io_buf_pos < 4 + fl) break;
+             int media_state = 0;
+-            if (parse_quasar_io_media_state(quasar_io_buf + 4, fl, &media_state) &&
+-                media_state == 2 && !yandex_music_active) {
+-                int was_local = (spotify_device_is_active || spotify_is_active);
+-                log_msg("[bridge] Native Quasar media playback detected, yielding Spotify\n");
+-                yandex_music_active = 1;
+-                yandex_music_handoff_ms = now;
+-                spotify_is_active = 0;
+-                led_fx_clear();
+-                if (was_local) {
+-                    run_soloist_cmd("deactivate");
++            if (parse_quasar_io_media_state(quasar_io_buf + 4, fl, &media_state)) {
++                static int last_media_state = -1;
++                if (media_state != last_media_state) {
++                    last_media_state = media_state;
++                    log_msg(media_state == 2 ? "[bridge] Quasar media state -> playing\n"
++                            : (media_state == 1 ? "[bridge] Quasar media state -> paused\n"
++                                                : "[bridge] Quasar media state -> idle\n"));
++                }
++                quasar_media_state = media_state;
++                if (media_state == 2 && !yandex_music_active) {
++                    int was_local = (spotify_device_is_active || spotify_is_active);
++                    log_msg("[bridge] Native Quasar media playback detected, yielding Spotify\n");
++                    yandex_music_active = 1;
++                    yandex_music_handoff_ms = now;
++                    spotify_is_active = 0;
++                    set_led_mode_color(7);
++                    led_fx_clear();
++                    if (was_local) {
++                        run_soloist_cmd("deactivate");
++                    }
+                 }
+             }
+             unsigned long rem = quasar_io_buf_pos - (4 + fl);
+@@ -1879,7 +1978,9 @@
+         if (g_led_hw.detected && !alice_owns_leds(now)) {
+             if (g_led_fx_enabled && g_led_fx_type != LED_FX_NONE) {
+                 tmo.tv_nsec = 16000000;
+-            } else if (g_led_enabled && playback_status == 1 && spotify_device_is_active) {
++            } else if (g_led_enabled &&
++                       ((voice_mode != VOICE_MODE_YANDEX && playback_status == 1 && spotify_device_is_active) ||
++                        ((yandex_music_active || voice_mode == VOICE_MODE_YANDEX) && quasar_media_state == 2))) {
+                 tmo.tv_nsec = 33000000;
+             } else {
+                 tmo.tv_nsec = 50000000;

@@ -1,0 +1,51 @@
+--- soloist/upstream-original/search_and_play.sh	2026-12-05 09:23:48.000000000 +0300
++++ soloist/scripts/search_and_play.sh	2026-12-17 21:12:42.000000000 +0300
+@@ -306,16 +306,40 @@
+ fi
+ 
+ # Spotify API Configuration
+-if [ ! -f "$API_CONF" ]; then
+-    echo "[search] Missing API configuration; playback unchanged" >> "$LOG"
+-    signal_error_tts cfg
+-    signal_led_fx err
+-    exit 1
++API_READY=0
++if [ -f "$API_CONF" ]; then
++    . "$API_CONF"
++    if [ -n "${SPOTIFY_CLIENT_ID:-}" ] && [ -n "${SPOTIFY_CLIENT_SECRET:-}" ]; then
++        API_READY=1
++    fi
+ fi
+ 
+-. "$API_CONF"
+-if [ -z "$SPOTIFY_CLIENT_ID" ] || [ -z "$SPOTIFY_CLIENT_SECRET" ]; then
+-    echo "[search] Spotify API keys not set in $API_CONF" >> "$LOG"
++fallback_catalog() {
++    _fb_resp=$("$CURL_BIN" -sS --connect-timeout 3 --max-time 20 -G \
++        --data-urlencode "q=$TERM" \
++        --data-urlencode "type=$TYPE" \
++        --data-urlencode "explicit=$EXPLICIT_TYPE" \
++        "http://192.168.1.237:18091/spotify" 2>/dev/null) || return 1
++    case "$_fb_resp" in
++        spotify:track:*|spotify:artist:*|spotify:album:*|spotify:playlist:*) printf '%s\n' "$_fb_resp"; return 0 ;;
++    esac
++    return 1
++}
++
++if [ "$API_READY" = 0 ]; then
++    echo "[search] Spotify API keys not set; trying fallback search helper" >> "$LOG"
++    if URI=$(fallback_catalog); then
++        if [ "$RADIO" = 1 ]; then
++            case "$URI" in
++                spotify:track:*) URI="spotify:station:track:${URI#spotify:track:}" ;;
++                *) personal_error 'No usable radio seed track' ;;
++            esac
++        fi
++        echo "[search] Fallback helper returned: $URI" >> "$LOG"
++        dispatch_play_fx "$URI"
++        exit $?
++    fi
++    echo "[search] Missing Spotify API keys and fallback helper failed" >> "$LOG"
+     signal_error_tts cfg
+     signal_led_fx err
+     exit 1

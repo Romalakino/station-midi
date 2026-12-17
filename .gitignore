@@ -1,0 +1,25 @@
+# Secrets / local credentials
+runtime.env
+!runtime.env.example
+*.key
+*.pem
+secrets*
+*.secret
+
+# Runtime logs and data
+*.log
+*.pid
+
+# Archives and build artifacts
+*.tar
+*.tar.gz
+*.yampkg
+*.zip
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+
+# Local editor files
+.DS_Store
+*.swp

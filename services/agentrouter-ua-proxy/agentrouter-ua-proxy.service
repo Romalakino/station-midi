@@ -1,0 +1,15 @@
+[Unit]
+Description=AgentRouter User-Agent header proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /home/vladd/.local/bin/agentrouter-ua-proxy.py
+Restart=always
+RestartSec=2
+User=vladd
+Group=vladd
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

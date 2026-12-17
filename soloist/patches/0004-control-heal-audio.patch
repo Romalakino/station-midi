@@ -1,0 +1,36 @@
+--- soloist/upstream-original/control.sh	2026-12-05 09:23:48.000000000 +0300
++++ soloist/scripts/control.sh	2026-12-17 23:09:43.748232968 +0300
+@@ -35,7 +35,7 @@
+         GENERATION=$3
+         case "$GENERATION" in ''|*[!0-9]*) exit 2;; esac
+         request_lock 8 50 || exit 1;;
+-    clean-cache|clean-cache-full|volume|what-is-playing)
++    clean-cache|clean-cache-full|volume|what-is-playing|heal-audio)
+         ;;
+     *) exit 2;;
+ esac
+@@ -79,6 +79,24 @@
+ elif [ "$1" = what-is-playing ]; then
+     (request_exec_soloist ctl -w 127.0.0.1:9090 now 2>/dev/null) || echo "Nothing is playing"
+     exit 0
++elif [ "$1" = heal-audio ]; then
++    # Midi: system libasound 1.2.10 (maind --mediad) and bundled 1.2.14 (Soloist)
++    # cannot share dmix shm key 1024. If Soloist has not attached to dmix and
++    # mediad still holds it, terminate mediad once; quasar_launcher2 respawns it.
++    attached=0
++    for sp in $(pidof soloist 2>/dev/null); do
++        if grep -q 'SYSV00000400' "/proc/$sp/maps" 2>/dev/null; then
++            attached=1
++            break
++        fi
++    done
++    [ "$attached" = 0 ] || exit 0
++    if grep -qE '^[[:space:]]*1024[[:space:]]' /proc/sysvipc/shm 2>/dev/null; then
++        for mp in $(ps | awk '/maind --mediad/ && !/awk/ {print $1}'); do
++            kill -TERM "$mp" 2>/dev/null || true
++        done
++    fi
++    exit 0
+ fi
+ if [ "$1" = search ] || [ "$1" = search-remote ] || [ "$1" = enqueue ]; then
+     exec 8>&-

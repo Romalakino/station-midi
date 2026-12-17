@@ -1,0 +1,281 @@
+# Quasar Bridge на станции
+
+Документ описывает локальную копию Quasar Bridge в `quasar-bridge/`, наши патчи,
+установку и сборку, а также фактическую конфигурацию из
+`device/data/opt/quasar-bridge/config.json` и `runtime.env.example`.
+
+## Назначение
+
+Quasar Bridge — локальный прокси между Яндекс Станцией и внешними обработчиками
+запросов. Колонка по-прежнему распознаёт речь и озвучивает ответы через Яндекс,
+но Bridge перехватывает запрос и решает, кому его отдать:
+
+- **yandex** — штатной Алисе (музыка, таймеры, погода, громкость, часть
+  служебных команд);
+- **llm** — нашей нейросети (OpenAI-совместимый Chat Completions);
+- **home** — Home Assistant через MCP (в текущей конфигурации отключён);
+- **airplay**, **music**, **playback**, **diagnostics**, **recovery** —
+  встроенные локальные обработчики Bridge.
+
+Режим работы — `hybrid`: запросы идут через Bridge, а неперехваченные уходят
+в Яндекс. Слушает `127.0.0.1:8443`, разрешены только `127.0.0.1` и `::1`
+(TLS не настроен, `tls_cert`/`tls_key` пустые).
+
+## Установка и сборка
+
+### Штатная установка на колонку
+
+Из upstream README:
+
+```sh
+curl -fsSL -o /tmp/install-quasar-bridge.sh \
+  https://github.com/skrashevich/quasar-bridge/releases/latest/download/install.sh
+sh /tmp/install-quasar-bridge.sh root@SPEAKER_IP -p 2222
+```
+
+На колонке программа и скрипты лежат в `/data/opt/quasar-bridge/app`,
+настройки — в `/data/opt/quasar-bridge/config.json` и
+`/data/opt/quasar-bridge/runtime.env`. Автозапуск — `/etc/init.d/S96quasar-bridge`
+(копия есть в `device/etc/init.d/S96quasar-bridge`), который вызывает
+`control.sh start`.
+
+### Сборка из исходников с нашими патчами
+
+Требуется Go из `go.mod` (1.27.3). Сборка без CGO:
+
+```sh
+cd quasar-bridge
+CGO_ENABLED=0 go build -trimpath -o quasar-bridge ./cmd/quasar-bridge
+```
+
+Кросс-сборка под колонку:
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+  -ldflags '-s -w -X quasarbridge/internal/update.Version=<версия>' \
+  -o quasar-bridge-arm64 ./cmd/quasar-bridge
+```
+
+Для ARMv7 используется `GOARCH=arm GOARM=7`. Штатный способ собрать пакет
+для колонки (arm64/armv7) — `python3 scripts/build-speaker-package.py --arch arm64`
+(или `armv7`); исходный архив — `scripts/build-source-package.py`.
+
+Порядок применения патча к upstream v0.8.2 описан в
+[`quasar-bridge/PATCHES.md`](../quasar-bridge/PATCHES.md).
+
+## Наши патчи
+
+Полный дифф — `quasar-bridge/patches/quasar-bridge.patch`. Изменены
+`cmd/quasar-bridge/main.go`, `internal/assistant/agent.go`,
+`internal/bridge/engine.go`, `internal/bridge/native.go`; добавлен пакет
+`internal/ledring/ledring.go`.
+
+### LED-кольцо: белый/синий и возврат `ledfb-ring`
+
+Новый пакет `internal/ledring` управляет кольцом через sysfs
+`/sys/class/leds/cucumber:*:ring*`:
+
+- `Set(color)` пишет `none` в `trigger` (отсоединяя ядровой триггер
+  `ledfb-ring`), затем выставляет яркость каналов `:red:`, `:green:`, `:blue:`:
+  - `white` — `255,255,255`;
+  - `blue` — `0,80,255`;
+  - прочее — `0,0,0`.
+- `Release()` гасит все каналы (`0,0,0`) и возвращает `trigger` в `ledfb-ring`,
+  чтобы `maind` снова мог рисовать на кольце.
+- `Heal()` при старте проверяет `trigger`: если там `[none]`, вызывает
+  `Release()`.
+
+Точки использования:
+
+- `main.go`: `ledring.Heal()` сразу после старта логирования, до чтения
+  конфигурации.
+- `assistant/agent.go`: в `complete()` — `ledring.Set("white")` на время
+  работы LLM; в `execute()` для инструментов, в имени которых есть
+  `web_search` или `web_fetch` (включая MCP-инструменты Parallel), —
+  `ledring.Set("blue")` и `defer ledring.Set("white")`.
+- `bridge/native.go`: `ledring.Release()` при завершении воспроизведения
+  (`RequestStat` с `OnSoundPlayerEndTime`/`OnPlayerEnd`), по таймауту запроса
+  (90 с), при `CancelRequest`, при отмене/ошибке/отменённом `p.ctx`,
+  при ошибке `reply` и в `discardStale`. Это гарантирует возврат триггера
+  `ledfb-ring`, даже если запрос прерван.
+
+### `listenOnStreamStart` для LLM
+
+В `bridge/native.go`:
+
+```go
+p.listenOnStreamStart = decision.Source == "dialogue_retry" || decision.Route == "llm"
+```
+
+В upstream флаг выставлялся только для `dialogue_retry`. Теперь при
+маршруте `llm` (и при повторе предыдущего вопроса) прогресс-ответ/поток
+получает `ShouldListen = true` (см. `internal/bridge/progress.go`), и колонка
+продолжает слушать следующий вопрос без повторного слова активации
+(с учётом `listen_after_reply: true`).
+
+### Сохранение контекста на playback-командах
+
+В `bridge/engine.go` добавлено:
+
+```go
+preserveDialogue := route == "yandex" && playback.Command(text) != ""
+if !preserveDialogue && ((route != "llm" && route != "home") || (snapshot.Route != "" && snapshot.Route != route)) {
+    ... Clear(...)
+}
+```
+
+Если фраза распознана `playback.Command` (стоп, пауза, продолжить, дальше,
+назад, следующий/предыдущий трек, сначала и т. п.) и уходит в `yandex`,
+история диалога не сбрасывается. Раньше любая команда не-`llm`/`home`
+очищала контекст, и после музыкальной команды разговор с LLM терялся.
+
+## Маршрутизация из `config.json`
+
+Классификатор отключён (`classifier.enabled: false`, `on_error: yandex`),
+`default_route: "llm"`. Правила проверяются по порядку, срабатывает первое
+совпадение. До правил в `Engine.Decide` проверяются встроенные обработчики:
+recovery, diagnostics, голосовые настройки, AirPlay, повтор вопроса
+(`dialogue_retry`), сброс контекста (`dialogue_reset`), активный локальный
+playback (`e.Playback`), затем правила; если правила не совпали и это
+продолжение диалога (`dialogue.IsFollowup` или ожидается ответ Home) —
+остаётся маршрут предыдущей реплики; иначе используется `default_route`.
+
+Правила в порядке приоритета:
+
+| № | Правило | Маршрут | Что ловит |
+|---|---------|---------|-----------|
+| 1 | `explicit_llm` | `llm` | «спроси у нейросети / спроси нейросеть / спроси у своей модели / спроси свою модель / спроси модель», «напиши код», «напиши программу», «реши задачу», «проанализируй», «сравни варианты», «объясни подробно» |
+| 2 | `bridge_updates` | `llm` | «обнови квазар бридж», «обновление квазар бридж», «квазар бридж» |
+| 3 | `speaker_playback` | `yandex` | regex: «стоп», «пауза», «продолжи(ть)», «хватит», «дальше», «назад», «останови(ть)», «возобнови(ть)», «следующий/следующую», «предыдущий/предыдущую», «поставь(те) на паузу» (с опциональными «алиса», «пожалуйста») |
+| 4 | `playback_commands` | `yandex` | regex: «включи(те)/выключи(те)/включить/поставь(те)/поставить/проиграй(те)/запусти(те)/сыграй(те)/переключи(те) …» |
+| 5 | `spotify_control` | `yandex` | «спотифай», «spotify», «что играет», «перемешай», «по порядку», «повторяй», «убери лайк», «режим спотифай/яндекс/пульта», «без мата», «с матом», «зажигай», «эквалайзер», «играй здесь», «дейлист», «любимые треки», «избранное», «моя/мою волну», «лайкни трек», «поставь лайк», «какой сейчас режим», «какой режим», «добавь в очередь», «поставь следующим», «верни/переключи на колонку», «перенеси музыку», «дневной плейлист», «начни сначала», «перемотай в начало», «погаси подсветку», «режим яндекс музыки», «переключись/переключи на спотифай/яндекс/яндекс музыку», «на яндекс музыку», «яндекс музыку», «зелёная/жёлтая подсветка» |
+| 6 | `news_search` | `llm` | «какие новости», «что нового», «что случилось», «последние/свежие новости», «найди/поищи/посмотри в интернете», «погугли», «найди информацию», «найди в сети» |
+| 7 | `volume_control` | `yandex` | «громче», «тише», «погромче», «потише», «громкость», «прибавь/убавь звук», «звук громче/тише» |
+| 8 | `yandex_services` | `yandex` | погода, таймер, будильник, напомни, который час / сколько времени, день недели, дата, курсы валют/доллара/евро/юаня/биткоина, «посчитай», «сколько будет», проценты, конвертации, «чаевые», «время в …», «что ты умеешь», «как тебя зовут» |
+
+Почему `playback`/`spotify`/режимы идут в `yandex`: это управление музыкой,
+очередью, Spotify-подключением и режимами колонки — его должен выполнять
+яндексовый стек, а не LLM. Кроме того, локальный playback-контроллер
+(`e.Playback`, `internal/playback`) перехватывается ещё до правил, когда
+активна очередь Bridge. Правила нужны, чтобы музыкальные фразы не попали
+под `default_route: llm` и не были «объяснены» моделью. Исключение — голосовые
+команды настройки самого Bridge (`bridge_updates`), они идут в `llm`/
+инструменты.
+
+Правило для приветствий и коротких слов (`greetings_and_short_asr`)
+удалено: при отправке «привет» в Яндекс облако возвращало звук без речи
+(`<speaker audio="alice-iot-sounds-scenario.opus">`, текст «Окей, поехали.»)
+из-за локального IoT-сценария (`/data/quasar/data/iot_scenarios.lmdb`).
+Теперь «привет», «свет», «чай» и подобные короткие фразы идут по
+`default_route: llm`, и модель отвечает текстом. Умный дом отключён,
+маршрута `home` фактически нет.
+
+### Умный дом отключён
+
+- В `runtime.env` `QUASAR_HOME_MCP_URL` пуст, поэтому `home.Controller`
+  не создаётся; если правило всё же выбрало бы `home`, `Engine.Decide`
+  заменяет маршрут на `yandex` с `source: "home_disabled"`.
+- Фразы умного дома («выключи свет в кабинете», «горит ли свет» и т. п.)
+  убраны из правил. Команды вроде «включи …» всё равно уходят в `yandex`
+  через `playback_commands`.
+- В `status`/`/healthz` `home_assistant_enabled` будет `false`,
+  `check-backends` печатает `Home Assistant: disabled`.
+
+### LLM
+
+- `llm_base_url`: `http://192.168.1.237:18090/v1` — локальный
+  OpenAI-совместимый прокси (сервис `agentrouter-ua-proxy` из
+  `services/agentrouter-ua-proxy` на LAN-хосте `192.168.1.237:18090`,
+  подменяющий User-Agent для AgentRouter).
+- `llm_model`: `deepseek-v4.1-flash`.
+- `llm_api`: `chat_completions`.
+- `llm_reasoning_effort` пуст, но задан `llm_chat_parameters`:
+  `{"reasoning_effort": "minimal"}` — передаётся в теле Chat Completions.
+- `llm_max_output_tokens`: `4096`, `llm_tts_markup`: `false`.
+- `llm_strip_prefixes`: «спроси у нейросети», «спроси нейросеть»,
+  «спроси у своей модели», «спроси свою модель», «спроси модель» — снимаются
+  с исходящего запроса к модели.
+- `llm_system_prompt`: голосовой помощник, отвечает по-русски кратко (1–2
+  предложения), без Markdown/списков/служебных тегов; не вызывает веб-поиск
+  для простых фактов/определений/вычислений; вызывает `web_search` для свежих
+  новостей, цен, курсов, погоды, спорных расследований и проверки
+  официальных/независимых версий; не отказывается от политических тем.
+- API-ключ в репозитории не хранится: он задаётся в `runtime.env` как
+  `QUASAR_LLM_API_KEY` (в `runtime.env.example` только заглушка).
+- В `runtime.env.example` также заданы исходящие прокси
+  `HTTPS_PROXY`/`HTTP_PROXY=http://192.168.1.147:11085` и `NO_PROXY` для
+  localhost, LAN `192.168.1.0/24`, `192.168.1.139`, `192.168.1.237` и
+  яндексовых доменов.
+
+### Инструменты и Parallel MCP
+
+`assistant_tools.enabled: true`, при этом встроенные флаги `web`, `history`,
+`time`, `play_sound`, `updates`, `configuration` — `false`; лимиты
+`max_rounds: 3`, `max_calls: 4`, таймзона `Europe/Moscow`.
+
+Подключён MCP-сервер:
+
+- `name`: `parallel`;
+- `transport`: `streamable_http`;
+- `url`: `https://mcp.parallel.ai/mcp`;
+- `allowed_tools`: `web_search`, `web_fetch`;
+- `timeout_ms`: `20000`, `max_result_chars`: `4000`.
+
+Во время вызова `web_search`/`web_fetch` кольцо светится синим, затем
+возвращается белый; после завершения ответа/отмены — `Release()` с возвратом
+`ledfb-ring`.
+
+### Контекст диалога
+
+`dialogue_context`:
+
+- `enabled: true`;
+- `ttl_seconds: 600` (10 минут);
+- `max_turns: 8` (до 8 пар вопрос–ответ);
+- `max_chars: 12000` (общий лимит символов истории).
+
+Сброс фразой (нормализуются регистр, `ё`→`е`, пробелы и пунктуация):
+«начни новый разговор», «начнём новый разговор», «забудь этот разговор»,
+«сбрось контекст», «новый разговор». Ответ — «Начинаем новый разговор.»
+Дополнительно контекст очищается при смене маршрута, кроме `llm`/`home` и
+playback-команд в `yandex` (наш патч). Повтор предыдущего вопроса —
+фраза-триггер `dialogue_retry` (например, «спроси нейросеть» сразу после
+ответа Алисы).
+
+`conversation_log`: включён, `runtime/conversations.jsonl`, ротация 1 МБ,
+3 бэкапа, до 16000 символов текста. `local_progress`: `after_ms: 100`,
+`interval_ms: 4000`. `listen_after_reply: true`. `airplay.disabled: false`.
+
+## Команды управления и проверки
+
+На колонке (по SSH):
+
+```sh
+pkg=/data/opt/quasar-bridge/app
+sh "$pkg/control.sh" status          # жив ли Bridge (PID и /healthz)
+sh "$pkg/control.sh" logs            # последние 100 строк service.log
+sh "$pkg/control.sh" check           # проверка config.json
+sh "$pkg/control.sh" check-backends  # LLM и Home Assistant (тут disabled)
+sh "$pkg/control.sh" restart         # перезапуск с проверкой конфига
+sh "$pkg/control.sh" start|stop
+sh "$pkg/control.sh" apply|rollback  # переключение endpoint колонки
+```
+
+Диагностические флаги бинарника (`quasar-bridge`):
+
+```sh
+./quasar-bridge -v
+./quasar-bridge -config config.json -check-config
+./quasar-bridge -config config.json -route "включи музыку"
+./quasar-bridge -config config.json -query "почему небо голубое"
+./quasar-bridge -config config.json -check-backends
+./quasar-bridge -config config.json -check-mcp
+./quasar-bridge -config config.json -list-models
+./quasar-bridge -config config.json -probe-llm-compat
+```
+
+HTTP-проверка: `http://127.0.0.1:8443/healthz` возвращает JSON со статусом,
+режимом, числом кадров, ревизией и числом правил маршрутизации,
+`home_assistant_enabled`, `mcp_servers_configured` и др. Веб-панель
+диагностики доступна локально (порт из `diagnostics.port`, по умолчанию
+локальный доступ).
