@@ -291,3 +291,23 @@ sudo systemctl daemon-reload
 2. Откатить endpoint QB (`control.sh rollback`) и перезагрузить колонку — после этого голосовые запросы снова идут штатно в Яндекс, даже если LLM/сервисы на хосте недоступны.
 3. Остановить/удалить хостовые сервисы, если они больше не нужны.
 4. Проверить: `soloist status`, `wget -qO- http://127.0.0.1:8443/healthz` (если QB оставлен), голосовой запрос «какая погода» должен отвечать Алисой.
+
+## 11. Spotify показывает `playing`, но звука нет (пустой контекст плейлиста)
+
+**Симптом:** Soloist `ctl now` показывает `"status":"playing"`, позиция идёт, но ALSA закрыт (`/proc/<pid>/maps` без `SYSV00000400`, `/proc/asound/.../status` = `closed`), в `/tmp/soloist.log` нет строк `playing ...` каждые 10 секунд.
+
+**Причина:** в `ctl now --json` у такого воспроизведения `item.uri` пустой, а `context.uri` — `spotify:playlist:...`. Это бывает, когда fallback-поиск `spotify-search-helper` для запроса вроде «включи мой плейлист» возвращает случайный/пустой публичный плейлист. Soloist принимает контекст, но не выбирает трек, аудиопоток не создаётся и ALSA не открывается. Проверено: `soloist ctl play spotify:playlist:6lla4RxbBm6kSXxW66x2iJ` воспроизводит проблему, а `soloist ctl play spotify:track:...` и нормальный плейлист (`37i9dQZF1DXcBWIGoYBM5M`) открывают ALSA (`state: RUNNING`).
+
+**Что сделано:**
+- `spotify-search-helper` больше не возвращает `spotify:playlist:*` для обычных запросов типа `track` и не отдаёт случайные кандидаты без совпадения названия; для `type=playlist` плейлист возвращается только при совпадении названия.
+- Если звук пропал на уже играющем контексте, достаточно переключить трек: `soloist ctl -w 127.0.0.1:9090 play spotify:track:<id>` (или голосом «включи <трек>»).
+
+**Проверка:**
+
+```sh
+LD_LIBRARY_PATH=/data/opt/soloist/lib64 /data/opt/soloist/bin/soloist ctl -w 127.0.0.1:9090 now --json | grep -o '"uri":"[^"]*"' | head
+# item.uri должен быть spotify:track:...
+for p in $(pidof soloist); do grep -E 'SYSV|/dev/snd' /proc/$p/maps; done
+cat /proc/asound/card0/pcm0p/sub0/status | head -3
+# ожидается state: RUNNING и /SYSV00000400 в maps
+```

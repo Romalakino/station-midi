@@ -159,25 +159,32 @@ def extract_candidates(data):
 
 
 def choose_uri(top, extra, query, wanted, explicit):
-    playable = ("track", "artist", "album", "playlist")
+    # Web search cannot verify that a playlist has playable tracks for this
+    # account; Soloist may accept an empty/unavailable playlist context and
+    # report "playing" with no current item and no audio. Only return playlists
+    # for explicit playlist requests; never fall back to a random playlist.
+    playable = ("track", "artist", "album")
 
     def uri(c):
         return f"spotify:{c['kind']}:{c['id']}"
 
     if explicit:
-        for c in top:
-            if c["kind"] == wanted:
-                return uri(c)
-        for c in extra:
-            if c["kind"] == wanted:
-                return uri(c)
         if wanted == "playlist":
+            for c in top + extra:
+                if c["kind"] == "playlist" and title_matches(query, c["title"]):
+                    return uri(c)
             return None
         for c in top:
-            if c["kind"] in playable:
+            if c["kind"] == wanted and title_matches(query, c["title"]):
                 return uri(c)
         for c in extra:
-            if c["kind"] in playable:
+            if c["kind"] == wanted and title_matches(query, c["title"]):
+                return uri(c)
+        for c in top:
+            if c["kind"] in playable and title_matches(query, c["title"]):
+                return uri(c)
+        for c in extra:
+            if c["kind"] in playable and title_matches(query, c["title"]):
                 return uri(c)
         return None
 
@@ -196,10 +203,10 @@ def choose_uri(top, extra, query, wanted, explicit):
     if album:
         return uri(album)
     for c in top:
-        if c["kind"] in playable:
+        if c["kind"] in playable and title_matches(query, c["title"]):
             return uri(c)
     for c in extra:
-        if c["kind"] in playable:
+        if c["kind"] in playable and title_matches(query, c["title"]):
             return uri(c)
     return None
 
