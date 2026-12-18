@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -98,12 +99,23 @@ def call_mcp(objective, queries):
         "User-Agent": "spotify-search-helper/1.0",
     }
     req = urllib.request.Request(MCP_URL, data=data, headers=headers, method="POST")
-    try:
-        with PROXY_OPENER.open(req, timeout=TIMEOUT) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-    except Exception as exc:
-        log("mcp request failed:", repr(exc))
-        return None
+    raw = None
+    for attempt in range(1, 4):
+        try:
+            with PROXY_OPENER.open(req, timeout=TIMEOUT) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+            break
+        except urllib.error.HTTPError as exc:
+            log(f"mcp request failed attempt={attempt}:", repr(exc))
+            if exc.code in (429, 500, 502, 503, 504) and attempt < 3:
+                time.sleep(1.5 * attempt)
+                continue
+            return None, True
+        except Exception as exc:
+            log(f"mcp request failed attempt={attempt}:", repr(exc))
+            return None, True
+    if raw is None:
+        return None, True
     payload = None
     for line in raw.splitlines():
         line = line.strip()
@@ -118,13 +130,13 @@ def call_mcp(objective, queries):
             break
     if payload is None:
         log("mcp response without result, bytes=", len(raw))
-        return None
+        return None, True
     try:
         text = payload["content"][0]["text"]
-        return json.loads(text)
+        return json.loads(text), False
     except Exception as exc:
         log("mcp result parse failed:", repr(exc))
-        return None
+        return None, True
 
 
 def extract_candidates(data):
@@ -212,28 +224,32 @@ def choose_uri(top, extra, query, wanted, explicit):
 
 
 def resolve(query, wanted, explicit):
+    """Return (uri, unavailable). Failed MCP requests are not cached."""
     query = " ".join(query.split())
     if not query:
-        return None
+        return None, False
     key = (query.lower(), wanted, explicit)
     now = time.time()
     cached = CACHE.get(key)
     if cached and now - cached[0] < CACHE_TTL:
-        return cached[1]
+        return cached[1], False
     if explicit:
         objective = f"Find the Spotify {wanted} page for {query}"
         queries = [f"{query} Spotify {wanted}", f"site:open.spotify.com {query}"]
     else:
         objective = f"Find the Spotify page for {query}"
         queries = [f"{query} Spotify artist", f"{query} Spotify track", f"site:open.spotify.com {query}"]
-    data = call_mcp(objective, queries[:3])
+    data, failed = call_mcp(objective, queries[:3])
+    if failed:
+        log(f"query={query!r} type={wanted} explicit={int(explicit)} -> unavailable")
+        return None, True
     uri = None
     if data:
         top, extra = extract_candidates(data)
         uri = choose_uri(top, extra, query, wanted, explicit)
     CACHE[key] = (now, uri)
     log(f"query={query!r} type={wanted} explicit={int(explicit)} -> {uri}")
-    return uri
+    return uri, False
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -262,12 +278,14 @@ class Handler(BaseHTTPRequestHandler):
             wanted = "track"
         explicit = (params.get("explicit") or ["0"])[0] in ("1", "true", "yes")
         try:
-            uri = resolve(q, wanted, explicit)
+            uri, unavailable = resolve(q, wanted, explicit)
         except Exception as exc:
             log("resolve failed:", repr(exc))
             self._send(500, "error\n")
             return
-        if uri:
+        if unavailable:
+            self._send(503, "search unavailable\n")
+        elif uri:
             self._send(200, uri + "\n")
         else:
             self._send(404, "not found\n")

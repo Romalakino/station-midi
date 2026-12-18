@@ -122,7 +122,7 @@ soloist doctor
 В `search_and_play.sh`:
 
 - наличие ключей проверяется мягко: если `spotify_api.conf` отсутствует или `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET` пусты, `API_READY=0`;
-- вместо немедленной ошибки вызывается `fallback_catalog()`: HTTP GET на `http://192.168.1.237:18091/spotify` с параметрами `q` (поисковый запрос), `type` (`track|artist|album|playlist`), `explicit` (`0|1`), `curl --connect-timeout 3 --max-time 20`;
+- вместо немедленной ошибки вызывается `fallback_catalog()`: HTTP GET на `http://192.168.1.237:18091/spotify` с параметрами `q` (поисковый запрос), `type` (`track|artist|album|playlist`), `explicit` (`0|1`), `curl --connect-timeout 3 --max-time 30`; скрипт различает HTTP-код helper: `404` → TTS `notfound` («Не нашёл такую песню в Спотифай»), `503`/сеть → `searchfail` («Не получилось найти песню, попробуй ещё раз»);
 - принимается только ответ, начинающийся с `spotify:track:`, `spotify:artist:`, `spotify:album:` или `spotify:playlist:`;
 - для радио (`RADIO=1`) `spotify:track:<id>` преобразуется в `spotify:station:track:<id>`, иначе ошибка «No usable radio seed track»;
 - найденный URI передаётся в `dispatch_play_fx` (обычное воспроизведение/очередь/remote), при неудаче — TTS-ошибка `cfg`, LED-анимация `err`, код выхода `1`.

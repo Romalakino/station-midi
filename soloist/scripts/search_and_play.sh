@@ -318,20 +318,28 @@ if [ -f "$API_CONF" ]; then
 fi
 
 fallback_catalog() {
-    _fb_resp=$("$CURL_BIN" -sS --connect-timeout 3 --max-time 20 -G \
+    _fb_body="$STATE_DIR/fallback.$$"
+    _fb_code=$("$CURL_BIN" -sS --connect-timeout 3 --max-time 30 -o "$_fb_body" -w '%{http_code}' -G \
         --data-urlencode "q=$TERM" \
         --data-urlencode "type=$TYPE" \
         --data-urlencode "explicit=$EXPLICIT_TYPE" \
-        "http://192.168.1.237:18091/spotify" 2>/dev/null) || return 1
+        "http://192.168.1.237:18091/spotify" 2>/dev/null) || { rm -f "$_fb_body"; return 3; }
+    _fb_resp=$(cat "$_fb_body" 2>/dev/null)
+    rm -f "$_fb_body"
     case "$_fb_resp" in
         spotify:track:*|spotify:artist:*|spotify:album:*|spotify:playlist:*) printf '%s\n' "$_fb_resp"; return 0 ;;
     esac
-    return 1
+    case "$_fb_code" in
+        404) return 2 ;;
+        *) return 3 ;;
+    esac
 }
 
 if [ "$API_READY" = 0 ]; then
     echo "[search] Spotify API keys not set; trying fallback search helper" >> "$LOG"
-    if URI=$(fallback_catalog); then
+    URI=$(fallback_catalog)
+    _fb_rc=$?
+    if [ "$_fb_rc" = 0 ]; then
         if [ "$RADIO" = 1 ]; then
             case "$URI" in
                 spotify:track:*) URI="spotify:station:track:${URI#spotify:track:}" ;;
@@ -342,8 +350,12 @@ if [ "$API_READY" = 0 ]; then
         dispatch_play_fx "$URI"
         exit $?
     fi
-    echo "[search] Missing Spotify API keys and fallback helper failed" >> "$LOG"
-    signal_error_tts cfg
+    echo "[search] Fallback search helper failed rc=$_fb_rc" >> "$LOG"
+    if [ "$_fb_rc" = 2 ]; then
+        signal_error_tts notfound
+    else
+        signal_error_tts searchfail
+    fi
     signal_led_fx err
     exit 1
 fi

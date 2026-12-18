@@ -1433,6 +1433,8 @@ static void check_tts_request(int quasar_fd) {
     const char *phrase = 0;
     int skip_cooldown = 0;
     if (str_equal(code, "cfg")) phrase = "Нет настроек Спотифай";
+    else if (str_equal(code, "notfound")) phrase = "Не нашёл такую песню в Спотифай";
+    else if (str_equal(code, "searchfail")) phrase = "Не получилось найти песню, попробуй ещё раз";
     else if (str_equal(code, "net")) phrase = "Нет связи со Спотифай";
     else if (str_equal(code, "geo")) phrase = "Спотифай недоступен в этом регионе";
     else if (str_equal(code, "limit")) phrase = "Спотифай просит подождать";

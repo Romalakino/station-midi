@@ -334,3 +334,27 @@ sh /data/opt/quasar-bridge/app/control.sh check-backends
 ```
 
 Прокси теперь на ноутбуке `192.168.1.237:11085` (`station-proxy`, 24/7); комп `192.168.1.147` для работы стенда не нужен. Даже при недоступном прокси простой ответ ждёт максимум ~3 с discovery, а не 20 с.
+
+
+## 13. «Нет настроек Спотифай» при просьбе включить песню
+
+**Симптом:** на «включи песню …» Алиса отвечает «Нет настроек Спотифай», хотя режим `spotify` и Soloist работает.
+
+**Причина:** это общий TTS-код `cfg` из `search_and_play.sh`. Он означает не только отсутствие ключей Spotify Web API (их в этой конфигурации нет намеренно — используется fallback), но и любую неудачу fallback-поиска. В логе `/tmp/soloist-search.log` при этом было `Missing Spotify API keys and fallback helper failed`, а в `journalctl -u spotify-search-helper` — `mcp request failed: <HTTPError 429: 'Too Many Requests'>`. Helper кэшировал `None` на 10 минут даже после временной ошибки MCP, поэтому повторный запрос продолжал получать 404.
+
+**Что сделано:**
+- `spotify-search-helper` повторяет запрос к Parallel MCP при `429`/`5xx` (до 3 попыток с паузами 1.5 и 3 с), не кэширует сбойные ответы и отдаёт `503 search unavailable` вместо `404`, если MCP не ответил.
+- `search_and_play.sh` читает HTTP-код helper и выбирает понятную фразу: `404` → `notfound` («Не нашёл такую песню в Спотифай»), `503`/сеть → `searchfail` («Не получилось найти песню, попробуй ещё раз»). Код `cfg` остался только для реально отсутствующей конфигурации.
+- В `soloist-bridge` добавлены фразы для `notfound` и `searchfail` (патч `0006-search-error-tts.patch`).
+
+**Проверка:**
+
+```sh
+journalctl -u spotify-search-helper -n 20 --no-pager
+curl -sS -m 35 -G --data-urlencode 'q=Кино Группа крови' \
+  --data-urlencode 'type=track' --data-urlencode 'explicit=0' \
+  -w ' [HTTP %{http_code}]\n' http://192.168.1.237:18091/spotify
+tail -15 /tmp/soloist-search.log
+```
+
+Ожидается `HTTP 200` и `spotify:track:...`; при временном 429 helper сам повторит запрос.
