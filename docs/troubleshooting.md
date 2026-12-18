@@ -311,3 +311,26 @@ for p in $(pidof soloist); do grep -E 'SYSV|/dev/snd' /proc/$p/maps; done
 cat /proc/asound/card0/pcm0p/sub0/status | head -3
 # ожидается state: RUNNING и /SYSV00000400 в maps
 ```
+
+## 12. Простой вопрос отвечает 30–40 секунд (MCP discovery timeout)
+
+**Симптом:** простой вопрос без поиска обрабатывается ~30–40 с. В `service.log`:
+`native_route_decision route=llm` → через ~20 с `mcp_server name=parallel tools=0 ready=false` → ещё ~8 с до `native_route`.
+
+**Причина:** `Agent.complete` синхронно вызывает `Tools.ForRequest` → `discoverMCP` (initialize + `tools/list`) **до первого запроса к LLM**. Раньше discovery использовал общий `timeout_ms: 20000`, поэтому при недоступном MCP каждый ответ ждал 20 с. В инциденте 18.12.2026 комп-прокси `192.168.1.147` был выключен (загрузился в 11:52:44 UTC, запрос был в 11:51:07 UTC), TCP-коннект к `192.168.1.147:11085` висел до таймаута. Промпт на это не влияет: discovery идёт до вызова модели.
+
+**Что сделано:**
+- В Quasar Bridge добавлен `discovery_timeout_ms` (в `MCPServerConfig`), в конфиге `parallel` стоит `3000`; `timeout_ms: 20000` остался для самого вызова `web_search`/`web_fetch`.
+- В лог `mcp_server` добавлены `elapsed_ms` и `error` (константы, без URL/секретов), таймаут discovery отличается от ошибки соединения.
+- Промпт `llm_system_prompt` переписан: по умолчанию отвечать по знаниям, `web_search` — только для явной просьбы, свежих данных или недавних расследований/судов/смертей; один поисковый запрос; при недоступном поиске отвечать по знаниям.
+- Проверено тестами `internal/assistant`: `TestMCPDiscoveryTimeoutDoesNotBlockLLM`, `TestMCPDiscoveryTimeoutDoesNotLimitToolCall`, валидация `discovery_timeout_ms`.
+
+**Проверка:**
+
+```sh
+grep -A6 '"mcp_servers"' /data/opt/quasar-bridge/config.json
+# ожидается discovery_timeout_ms: 3000 и timeout_ms: 20000
+sh /data/opt/quasar-bridge/app/control.sh check-backends
+```
+
+Если 192.168.1.147 используется как прокси для колонки — он должен быть включён; при выключенном хосте простой ответ теперь ждёт максимум ~3 с discovery, а не 20 с.

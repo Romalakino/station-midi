@@ -28,6 +28,7 @@ type MCPServerConfig struct {
 	DeniedTools         []string          `json:"denied_tools,omitempty"`
 	AllowPrivateHistory bool              `json:"allow_private_history,omitzero"`
 	TimeoutMS           int               `json:"timeout_ms,omitzero"`
+	DiscoveryTimeoutMS  int               `json:"discovery_timeout_ms,omitzero"`
 	MaxResultChars      int               `json:"max_result_chars,omitzero"`
 }
 
@@ -49,6 +50,14 @@ func (c MCPServerConfig) timeout() time.Duration {
 		return 10 * time.Second
 	}
 	return time.Duration(c.TimeoutMS) * time.Millisecond
+}
+// discoveryTimeout bounds only initialize + tools/list, so a dead MCP server
+// does not delay every LLM answer for the full tool-call timeout.
+func (c MCPServerConfig) discoveryTimeout() time.Duration {
+	if c.DiscoveryTimeoutMS != 0 {
+		return time.Duration(c.DiscoveryTimeoutMS) * time.Millisecond
+	}
+	return c.timeout()
 }
 func (c MCPServerConfig) resultLimit() int {
 	if c.MaxResultChars == 0 {
@@ -76,8 +85,8 @@ func validateMCP(servers []MCPServerConfig) error {
 		if c.Disabled {
 			continue
 		}
-		if c.TimeoutMS != 0 && (c.TimeoutMS < 100 || c.TimeoutMS > 60000) || c.MaxResultChars != 0 && (c.MaxResultChars < 100 || c.MaxResultChars > 20000) {
-			return fail("invalid timeout_ms or max_result_chars")
+		if c.TimeoutMS != 0 && (c.TimeoutMS < 100 || c.TimeoutMS > 60000) || c.DiscoveryTimeoutMS != 0 && (c.DiscoveryTimeoutMS < 100 || c.DiscoveryTimeoutMS > 60000) || c.MaxResultChars != 0 && (c.MaxResultChars < 100 || c.MaxResultChars > 20000) {
+			return fail("invalid timeout_ms, discovery_timeout_ms or max_result_chars")
 		}
 		if c.transport() == "stdio" {
 			if c.Command == "" || c.URL != "" || c.URLEnv != "" || c.BearerTokenEnv != "" || len(c.HeadersEnv) > 0 || len(c.Args) > 64 || strings.ContainsRune(c.Command, 0) {

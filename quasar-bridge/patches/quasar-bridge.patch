@@ -49,6 +49,214 @@ index 8efef0c..16256b4 100644
  	var result any
  	var err error
  	if *historyRead && !a.allowedAfterHistory(call.Function.Name) {
+diff --git a/internal/assistant/mcp.go b/internal/assistant/mcp.go
+index 14afda3..f9176b8 100644
+--- a/internal/assistant/mcp.go
++++ b/internal/assistant/mcp.go
+@@ -13,6 +13,7 @@ import (
+ 	"slices"
+ 	"strings"
+ 	"sync"
++	"time"
+ 	"unicode/utf8"
+ 
+ 	"github.com/modelcontextprotocol/go-sdk/mcp"
+@@ -37,6 +38,7 @@ type mcpConnection struct {
+ 	cancel    context.CancelFunc
+ 	functions []mcpFunction
+ 	status    MCPStatus
++	elapsedMS int64
+ }
+ type mcpTool struct {
+ 	connection *mcpConnection
+@@ -104,7 +106,7 @@ func (t *Tools) ForRequest(ctx context.Context) (Toolset, func()) {
+ 			r.definitions = append(r.definitions, f.definition)
+ 			r.tools[f.definition.Function.Name] = mcpTool{connection: connection, function: f}
+ 		}
+-		slog.Info("mcp_server", "name", connection.config.Name, "tools", connection.status.Tools, "ready", connection.status.Error == "")
++		slog.Info("mcp_server", "name", connection.config.Name, "tools", connection.status.Tools, "ready", connection.status.Error == "", "elapsed_ms", connection.elapsedMS, "error", connection.status.Error)
+ 	}
+ 	return r, func() {
+ 		var wg sync.WaitGroup
+@@ -119,12 +121,14 @@ func (t *Tools) ForRequest(ctx context.Context) (Toolset, func()) {
+ 
+ func discoverMCP(ctx context.Context, cfg MCPServerConfig) *mcpConnection {
+ 	c := &mcpConnection{config: cfg, status: MCPStatus{Name: cfg.Name, Transport: cfg.transport()}}
++	started := time.Now()
++	defer func() { c.elapsedMS = time.Since(started).Milliseconds() }()
+ 	if validateMCP([]MCPServerConfig{cfg}) != nil {
+ 		c.status.Error = "invalid MCP server configuration or missing environment"
+ 		return c
+ 	}
+ 	// Connect uses the answer's context; a timer only bounds initialization/list.
+-	deadlineCtx, cancelDeadline := context.WithTimeout(ctx, cfg.timeout())
++	deadlineCtx, cancelDeadline := context.WithTimeout(ctx, cfg.discoveryTimeout())
+ 	defer cancelDeadline()
+ 	// Cancel the session if discovery expires, but detach that deadline on success.
+ 	sessionCtx, cancelSession := context.WithCancel(ctx)
+@@ -134,7 +138,11 @@ func discoverMCP(ctx context.Context, cfg MCPServerConfig) *mcpConnection {
+ 	c.session, c.cancel, err = openMCPSession(sessionCtx, cfg)
+ 	if err != nil {
+ 		cancelSession()
+-		c.status.Error = "MCP connection or initialization failed"
++		if deadlineCtx.Err() == context.DeadlineExceeded {
++			c.status.Error = "MCP connection or initialization timed out"
++		} else {
++			c.status.Error = "MCP connection or initialization failed"
++		}
+ 		return c
+ 	}
+ 	innerCancel := c.cancel
+@@ -152,7 +160,11 @@ func discoverMCP(ctx context.Context, cfg MCPServerConfig) *mcpConnection {
+ 	for page := 0; page < 8; page++ {
+ 		result, err := c.session.ListTools(deadlineCtx, &mcp.ListToolsParams{Cursor: cursor})
+ 		if err != nil || result == nil {
+-			c.status.Error = "MCP tools/list failed"
++			if deadlineCtx.Err() == context.DeadlineExceeded {
++				c.status.Error = "MCP tools/list timed out"
++			} else {
++				c.status.Error = "MCP tools/list failed"
++			}
+ 			break
+ 		}
+ 		for _, tool := range result.Tools {
+diff --git a/internal/assistant/mcp_config.go b/internal/assistant/mcp_config.go
+index b8117b4..f9777ca 100644
+--- a/internal/assistant/mcp_config.go
++++ b/internal/assistant/mcp_config.go
+@@ -28,6 +28,7 @@ type MCPServerConfig struct {
+ 	DeniedTools         []string          `json:"denied_tools,omitempty"`
+ 	AllowPrivateHistory bool              `json:"allow_private_history,omitzero"`
+ 	TimeoutMS           int               `json:"timeout_ms,omitzero"`
++	DiscoveryTimeoutMS  int               `json:"discovery_timeout_ms,omitzero"`
+ 	MaxResultChars      int               `json:"max_result_chars,omitzero"`
+ }
+ 
+@@ -50,6 +51,14 @@ func (c MCPServerConfig) timeout() time.Duration {
+ 	}
+ 	return time.Duration(c.TimeoutMS) * time.Millisecond
+ }
++// discoveryTimeout bounds only initialize + tools/list, so a dead MCP server
++// does not delay every LLM answer for the full tool-call timeout.
++func (c MCPServerConfig) discoveryTimeout() time.Duration {
++	if c.DiscoveryTimeoutMS != 0 {
++		return time.Duration(c.DiscoveryTimeoutMS) * time.Millisecond
++	}
++	return c.timeout()
++}
+ func (c MCPServerConfig) resultLimit() int {
+ 	if c.MaxResultChars == 0 {
+ 		return 12000
+@@ -76,8 +85,8 @@ func validateMCP(servers []MCPServerConfig) error {
+ 		if c.Disabled {
+ 			continue
+ 		}
+-		if c.TimeoutMS != 0 && (c.TimeoutMS < 100 || c.TimeoutMS > 60000) || c.MaxResultChars != 0 && (c.MaxResultChars < 100 || c.MaxResultChars > 20000) {
+-			return fail("invalid timeout_ms or max_result_chars")
++		if c.TimeoutMS != 0 && (c.TimeoutMS < 100 || c.TimeoutMS > 60000) || c.DiscoveryTimeoutMS != 0 && (c.DiscoveryTimeoutMS < 100 || c.DiscoveryTimeoutMS > 60000) || c.MaxResultChars != 0 && (c.MaxResultChars < 100 || c.MaxResultChars > 20000) {
++			return fail("invalid timeout_ms, discovery_timeout_ms or max_result_chars")
+ 		}
+ 		if c.transport() == "stdio" {
+ 			if c.Command == "" || c.URL != "" || c.URLEnv != "" || c.BearerTokenEnv != "" || len(c.HeadersEnv) > 0 || len(c.Args) > 64 || strings.ContainsRune(c.Command, 0) {
+diff --git a/internal/assistant/mcp_config_test.go b/internal/assistant/mcp_config_test.go
+index a041eb0..333404c 100644
+--- a/internal/assistant/mcp_config_test.go
++++ b/internal/assistant/mcp_config_test.go
+@@ -9,6 +9,7 @@ func TestMCPConfigurationValidation(t *testing.T) {
+ 		{Name: "http", URL: "https://mcp.example.invalid/mcp"},
+ 		{Name: "sse", Transport: "sse", URLEnv: "MCP_URL_FIXTURE", HeadersEnv: map[string]string{"X-API-Key": "MCP_TOKEN_FIXTURE"}},
+ 		{Name: "local", Command: "fixture", Args: []string{"--stdio"}, EnvFrom: map[string]string{"TOKEN": "MCP_TOKEN_FIXTURE"}},
++		{Name: "short-discovery", URL: "https://mcp.example.invalid/mcp", TimeoutMS: 20000, DiscoveryTimeoutMS: 3000},
+ 		{Name: "disabled", Disabled: true},
+ 	} {
+ 		if err := validateMCP([]MCPServerConfig{valid}); err != nil {
+@@ -24,6 +25,8 @@ func TestMCPConfigurationValidation(t *testing.T) {
+ 		{Name: "x", Transport: "stdio"},
+ 		{Name: "x", Command: "fixture", URL: "https://mcp.example.invalid/mcp"},
+ 		{Name: "x", URL: "https://mcp.example.invalid/mcp", TimeoutMS: -1},
++		{Name: "x", URL: "https://mcp.example.invalid/mcp", DiscoveryTimeoutMS: -1},
++		{Name: "x", URL: "https://mcp.example.invalid/mcp", DiscoveryTimeoutMS: 50},
+ 		{Name: "x", URL: "https://mcp.example.invalid/mcp", BearerTokenEnv: "UNSET_MCP_TOKEN_FIXTURE"},
+ 		{Name: "x", URL: "https://mcp.example.invalid/mcp", HeadersEnv: map[string]string{"MCP-Session-ID": "MCP_TOKEN_FIXTURE"}},
+ 		{Name: "x", Command: "fixture", EnvFrom: map[string]string{"TOKEN": "UNSET_MCP_TOKEN_FIXTURE"}},
+diff --git a/internal/assistant/mcp_test.go b/internal/assistant/mcp_test.go
+index 20cf774..567f314 100644
+--- a/internal/assistant/mcp_test.go
++++ b/internal/assistant/mcp_test.go
+@@ -295,3 +295,73 @@ func TestMCPAgentRoutesToolResultToModel(t *testing.T) {
+ 		t.Fatal(answer, err, calls.Load())
+ 	}
+ }
++
++func TestMCPDiscoveryTimeoutDoesNotBlockLLM(t *testing.T) {
++	release := make(chan struct{})
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		select {
++		case <-r.Context().Done():
++		case <-release:
++		}
++	}))
++	defer server.Close()
++	defer close(release)
++	cfg := DefaultConfig()
++	cfg.Web, cfg.History = false, false
++	cfg.MCPServers = []MCPServerConfig{{Name: "slow", URL: server.URL, TimeoutMS: 20000, DiscoveryTimeoutMS: 150}}
++	var seenSystem string
++	var seenTools []llm.Tool
++	a := Agent{Tools: &Tools{Config: cfg}, MaxCalls: 2, MaxRounds: 2, Client: chatFunc(func(ctx context.Context, messages []llm.Message, tools []llm.Tool) (llm.Message, error) {
++		seenSystem = messages[0].Content
++		seenTools = tools
++		return llm.Message{Content: "Ответ по знаниям"}, nil
++	})}
++	start := time.Now()
++	answer, err := a.Complete(t.Context(), []llm.Message{{Role: "user", Content: "простой вопрос"}}, false)
++	elapsed := time.Since(start)
++	if err != nil || answer != "Ответ по знаниям" {
++		t.Fatal(answer, err)
++	}
++	if elapsed > 2*time.Second {
++		t.Fatalf("LLM waited for MCP discovery: %v", elapsed)
++	}
++	if !strings.Contains(seenSystem, "Недоступны MCP-серверы: slow") {
++		t.Fatal("missing MCP failure warning in system prompt")
++	}
++	for _, def := range seenTools {
++		if strings.HasPrefix(def.Function.Name, "mcp__") {
++			t.Fatal("unavailable MCP tool advertised", def.Function.Name)
++		}
++	}
++}
++
++func TestMCPDiscoveryTimeoutDoesNotLimitToolCall(t *testing.T) {
++	s := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
++	s.AddTool(&mcp.Tool{Name: "slow", InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
++		select {
++		case <-time.After(800 * time.Millisecond):
++			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done"}}}, nil
++		case <-ctx.Done():
++			return nil, ctx.Err()
++		}
++	})
++	server := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, nil))
++	defer server.Close()
++	cfg := DefaultConfig()
++	cfg.Web, cfg.Time, cfg.History = false, false, false
++	cfg.MCPServers = []MCPServerConfig{{Name: "slowcall", URL: server.URL, TimeoutMS: 3000, DiscoveryTimeoutMS: 500}}
++	tools, closeTools := (&Tools{Config: cfg}).ForRequest(t.Context())
++	defer closeTools()
++	defs := tools.Definitions()
++	if len(defs) != 1 {
++		t.Fatal("discovery failed", defs)
++	}
++	result, err := tools.Call(t.Context(), defs[0].Function.Name, `{}`)
++	if err != nil {
++		t.Fatal("call limited by discovery timeout", err)
++	}
++	raw, _ := json.Marshal(result)
++	if !strings.Contains(string(raw), "done") {
++		t.Fatal("lost slow MCP result", string(raw))
++	}
++}
 diff --git a/internal/bridge/engine.go b/internal/bridge/engine.go
 index 3246be3..3fad232 100644
 --- a/internal/bridge/engine.go

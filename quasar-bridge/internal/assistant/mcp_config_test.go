@@ -9,6 +9,7 @@ func TestMCPConfigurationValidation(t *testing.T) {
 		{Name: "http", URL: "https://mcp.example.invalid/mcp"},
 		{Name: "sse", Transport: "sse", URLEnv: "MCP_URL_FIXTURE", HeadersEnv: map[string]string{"X-API-Key": "MCP_TOKEN_FIXTURE"}},
 		{Name: "local", Command: "fixture", Args: []string{"--stdio"}, EnvFrom: map[string]string{"TOKEN": "MCP_TOKEN_FIXTURE"}},
+		{Name: "short-discovery", URL: "https://mcp.example.invalid/mcp", TimeoutMS: 20000, DiscoveryTimeoutMS: 3000},
 		{Name: "disabled", Disabled: true},
 	} {
 		if err := validateMCP([]MCPServerConfig{valid}); err != nil {
@@ -24,6 +25,8 @@ func TestMCPConfigurationValidation(t *testing.T) {
 		{Name: "x", Transport: "stdio"},
 		{Name: "x", Command: "fixture", URL: "https://mcp.example.invalid/mcp"},
 		{Name: "x", URL: "https://mcp.example.invalid/mcp", TimeoutMS: -1},
+		{Name: "x", URL: "https://mcp.example.invalid/mcp", DiscoveryTimeoutMS: -1},
+		{Name: "x", URL: "https://mcp.example.invalid/mcp", DiscoveryTimeoutMS: 50},
 		{Name: "x", URL: "https://mcp.example.invalid/mcp", BearerTokenEnv: "UNSET_MCP_TOKEN_FIXTURE"},
 		{Name: "x", URL: "https://mcp.example.invalid/mcp", HeadersEnv: map[string]string{"MCP-Session-ID": "MCP_TOKEN_FIXTURE"}},
 		{Name: "x", Command: "fixture", EnvFrom: map[string]string{"TOKEN": "UNSET_MCP_TOKEN_FIXTURE"}},

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -37,6 +38,7 @@ type mcpConnection struct {
 	cancel    context.CancelFunc
 	functions []mcpFunction
 	status    MCPStatus
+	elapsedMS int64
 }
 type mcpTool struct {
 	connection *mcpConnection
@@ -104,7 +106,7 @@ func (t *Tools) ForRequest(ctx context.Context) (Toolset, func()) {
 			r.definitions = append(r.definitions, f.definition)
 			r.tools[f.definition.Function.Name] = mcpTool{connection: connection, function: f}
 		}
-		slog.Info("mcp_server", "name", connection.config.Name, "tools", connection.status.Tools, "ready", connection.status.Error == "")
+		slog.Info("mcp_server", "name", connection.config.Name, "tools", connection.status.Tools, "ready", connection.status.Error == "", "elapsed_ms", connection.elapsedMS, "error", connection.status.Error)
 	}
 	return r, func() {
 		var wg sync.WaitGroup
@@ -119,12 +121,14 @@ func (t *Tools) ForRequest(ctx context.Context) (Toolset, func()) {
 
 func discoverMCP(ctx context.Context, cfg MCPServerConfig) *mcpConnection {
 	c := &mcpConnection{config: cfg, status: MCPStatus{Name: cfg.Name, Transport: cfg.transport()}}
+	started := time.Now()
+	defer func() { c.elapsedMS = time.Since(started).Milliseconds() }()
 	if validateMCP([]MCPServerConfig{cfg}) != nil {
 		c.status.Error = "invalid MCP server configuration or missing environment"
 		return c
 	}
 	// Connect uses the answer's context; a timer only bounds initialization/list.
-	deadlineCtx, cancelDeadline := context.WithTimeout(ctx, cfg.timeout())
+	deadlineCtx, cancelDeadline := context.WithTimeout(ctx, cfg.discoveryTimeout())
 	defer cancelDeadline()
 	// Cancel the session if discovery expires, but detach that deadline on success.
 	sessionCtx, cancelSession := context.WithCancel(ctx)
@@ -134,7 +138,11 @@ func discoverMCP(ctx context.Context, cfg MCPServerConfig) *mcpConnection {
 	c.session, c.cancel, err = openMCPSession(sessionCtx, cfg)
 	if err != nil {
 		cancelSession()
-		c.status.Error = "MCP connection or initialization failed"
+		if deadlineCtx.Err() == context.DeadlineExceeded {
+			c.status.Error = "MCP connection or initialization timed out"
+		} else {
+			c.status.Error = "MCP connection or initialization failed"
+		}
 		return c
 	}
 	innerCancel := c.cancel
@@ -152,7 +160,11 @@ func discoverMCP(ctx context.Context, cfg MCPServerConfig) *mcpConnection {
 	for page := 0; page < 8; page++ {
 		result, err := c.session.ListTools(deadlineCtx, &mcp.ListToolsParams{Cursor: cursor})
 		if err != nil || result == nil {
-			c.status.Error = "MCP tools/list failed"
+			if deadlineCtx.Err() == context.DeadlineExceeded {
+				c.status.Error = "MCP tools/list timed out"
+			} else {
+				c.status.Error = "MCP tools/list failed"
+			}
 			break
 		}
 		for _, tool := range result.Tools {

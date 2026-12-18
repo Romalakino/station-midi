@@ -295,3 +295,73 @@ func TestMCPAgentRoutesToolResultToModel(t *testing.T) {
 		t.Fatal(answer, err, calls.Load())
 	}
 }
+
+func TestMCPDiscoveryTimeoutDoesNotBlockLLM(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	cfg := DefaultConfig()
+	cfg.Web, cfg.History = false, false
+	cfg.MCPServers = []MCPServerConfig{{Name: "slow", URL: server.URL, TimeoutMS: 20000, DiscoveryTimeoutMS: 150}}
+	var seenSystem string
+	var seenTools []llm.Tool
+	a := Agent{Tools: &Tools{Config: cfg}, MaxCalls: 2, MaxRounds: 2, Client: chatFunc(func(ctx context.Context, messages []llm.Message, tools []llm.Tool) (llm.Message, error) {
+		seenSystem = messages[0].Content
+		seenTools = tools
+		return llm.Message{Content: "Ответ по знаниям"}, nil
+	})}
+	start := time.Now()
+	answer, err := a.Complete(t.Context(), []llm.Message{{Role: "user", Content: "простой вопрос"}}, false)
+	elapsed := time.Since(start)
+	if err != nil || answer != "Ответ по знаниям" {
+		t.Fatal(answer, err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("LLM waited for MCP discovery: %v", elapsed)
+	}
+	if !strings.Contains(seenSystem, "Недоступны MCP-серверы: slow") {
+		t.Fatal("missing MCP failure warning in system prompt")
+	}
+	for _, def := range seenTools {
+		if strings.HasPrefix(def.Function.Name, "mcp__") {
+			t.Fatal("unavailable MCP tool advertised", def.Function.Name)
+		}
+	}
+}
+
+func TestMCPDiscoveryTimeoutDoesNotLimitToolCall(t *testing.T) {
+	s := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+	s.AddTool(&mcp.Tool{Name: "slow", InputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		select {
+		case <-time.After(800 * time.Millisecond):
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done"}}}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	server := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, nil))
+	defer server.Close()
+	cfg := DefaultConfig()
+	cfg.Web, cfg.Time, cfg.History = false, false, false
+	cfg.MCPServers = []MCPServerConfig{{Name: "slowcall", URL: server.URL, TimeoutMS: 3000, DiscoveryTimeoutMS: 500}}
+	tools, closeTools := (&Tools{Config: cfg}).ForRequest(t.Context())
+	defer closeTools()
+	defs := tools.Definitions()
+	if len(defs) != 1 {
+		t.Fatal("discovery failed", defs)
+	}
+	result, err := tools.Call(t.Context(), defs[0].Function.Name, `{}`)
+	if err != nil {
+		t.Fatal("call limited by discovery timeout", err)
+	}
+	raw, _ := json.Marshal(result)
+	if !strings.Contains(string(raw), "done") {
+		t.Fatal("lost slow MCP result", string(raw))
+	}
+}
