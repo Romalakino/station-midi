@@ -133,7 +133,7 @@ soloist doctor
 
 - Python HTTP-сервер (ThreadingHTTPServer), по умолчанию слушает `0.0.0.0:18091` (`SPOTIFY_HELPER_LISTEN`);
 - эндпоинты: `GET /health` → `ok`, `GET /spotify?q=...&type=...&explicit=...` → `spotify:<type>:<id>` или `404`;
-- ищет через Parallel MCP `web_search` (`PARALLEL_MCP_URL`, по умолчанию `https://mcp.parallel.ai/mcp`) через прокси `PARALLEL_MCP_PROXY` (по умолчанию `http://192.168.1.147:11085`), таймаут `PARALLEL_MCP_TIMEOUT=20`;
+- ищет через Parallel MCP `web_search` (`PARALLEL_MCP_URL`, по умолчанию `https://mcp.parallel.ai/mcp`) через прокси `PARALLEL_MCP_PROXY` (по умолчанию `http://192.168.1.237:11085`), таймаут `PARALLEL_MCP_TIMEOUT=20`;
 - нормализует запрос (нижний регистр, `ё→е`, транслитерация кириллицы), сравнивает токены/заголовки (префиксы и `difflib` ≥ 0.65), извлекает ссылки `open.spotify.com/{track,artist,album,playlist}/<id>` из результатов и описаний, выбирает URI с учётом `type` и `explicit`;
 - кэширует результаты на `SPOTIFY_HELPER_CACHE_TTL=600` секунд;
 - не содержит ключей Spotify и токенов; systemd-юнит `spotify-search-helper.service` запускает его на хосте от пользователя `vladd` с `Restart=on-failure`.

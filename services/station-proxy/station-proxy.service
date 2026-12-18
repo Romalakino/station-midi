@@ -1,0 +1,17 @@
+[Unit]
+Description=Local VLESS proxy for Station Midi (Parallel MCP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=vladd
+Group=vladd
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do ip route show default | grep -q default && exit 0; sleep 2; done; exit 1'
+ExecStart=/home/vladd/.local/bin/sing-box run -c /home/vladd/.config/station-proxy/config.json
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

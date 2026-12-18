@@ -4,9 +4,9 @@
 
 - **Миди** `192.168.1.139` (SSH `root@192.168.1.139 -p 2222`): Quasar Bridge +
   Soloist + `asound.conf` + init-скрипты.
-- **Ноутбук** `192.168.1.237` (Linux с systemd): `agentrouter-ua-proxy` (`:18090`)
-  и `spotify-search-helper` (`:18091`).
-- **VPN/HTTP-прокси** `192.168.1.147:11085` для выхода к Parallel MCP.
+- **Ноутбук** `192.168.1.237` (Linux с systemd, 24/7): `agentrouter-ua-proxy`
+  (`:18090`), `spotify-search-helper` (`:18091`) и `station-proxy` (`:11085`,
+  sing-box/VLESS) для выхода к Parallel MCP.
 
 > Все ключи ниже — плейсхолдеры. Реальные значения вводите только на устройстве
 > и ноутбуке, не коммитьте в Git и не вставляйте в документацию. Файлы
@@ -20,8 +20,8 @@
 - Свободное место в `/data` — минимум ~40 МБ для Soloist.
 - **Ноутбук** с Linux и systemd, Python 3 (только стандартная библиотека),
   `curl`/`wget`, `ufw` (или другой файрвол), доступ по SSH к Миди.
-- **Прокси** `192.168.1.147:11085` (HTTP-прокси/VPN), доступный с ноутбука и
-  Миди.
+- **Прокси** `station-proxy` (`192.168.1.237:11085`, sing-box/VLESS) на ноутбуке,
+  доступный с ноутбука и Миди.
 - Аккаунты и ключи (вводятся локально):
   - ключ Soloist API для Spotify Premium — плейсхолдер `spak_your_api_key_here`;
   - ключ AgentRouter API — плейсхолдер `sk-your-agentrouter-key`;
@@ -98,11 +98,17 @@ mkdir -p ~/.local/bin
 install -m 755 services/agentrouter-ua-proxy/agentrouter-ua-proxy.py ~/.local/bin/
 install -m 755 services/spotify-search-helper/spotify-search-helper.py ~/.local/bin/
 
+# station-proxy: бинарник sing-box и конфиг с VLESS-параметрами
+mkdir -p ~/.config/station-proxy
+install -m 755 /path/to/sing-box ~/.local/bin/sing-box
+install -m 600 /path/to/config.json ~/.config/station-proxy/config.json
+
 sudo install -m 644 services/agentrouter-ua-proxy/agentrouter-ua-proxy.service /etc/systemd/system/
 sudo install -m 644 services/spotify-search-helper/spotify-search-helper.service /etc/systemd/system/
+sudo install -m 644 services/station-proxy/station-proxy.service /etc/systemd/system/
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now agentrouter-ua-proxy spotify-search-helper
+sudo systemctl enable --now agentrouter-ua-proxy spotify-search-helper station-proxy
 ```
 
 Юниты рассчитаны на пользователя `vladd` и пути `/home/vladd/.local/bin/...`.
@@ -115,7 +121,7 @@ sudo systemctl enable --now agentrouter-ua-proxy spotify-search-helper
 
 - `SPOTIFY_HELPER_LISTEN=0.0.0.0:18091`;
 - `PARALLEL_MCP_URL=https://mcp.parallel.ai/mcp`;
-- `PARALLEL_MCP_PROXY=http://192.168.1.147:11085` (задан в unit);
+- `PARALLEL_MCP_PROXY=http://192.168.1.237:11085` (задан в unit);
 - `PARALLEL_MCP_TIMEOUT=20`;
 - `SPOTIFY_HELPER_CACHE_TTL=600`.
 
@@ -140,12 +146,14 @@ sudo systemctl restart spotify-search-helper
 ```sh
 sudo ufw allow from 192.168.1.139 to any port 18090 proto tcp comment 'agentrouter proxy for Midi'
 sudo ufw allow from 192.168.1.139 to any port 18091 proto tcp comment 'spotify helper for Midi'
+sudo ufw allow from 192.168.1.139 to any port 11085 proto tcp comment 'station proxy for Midi'
 sudo ufw status numbered
 ```
 
-На компьютере `192.168.1.147` убедитесь, что порт `11085` доступен с
-`192.168.1.237` (ноутбук) и `192.168.1.139` (Миди). Не открывайте `18090`/`18091`
-наружу.
+`station-proxy` (`sing-box`) слушает `0.0.0.0:11085`; `ufw` пускает к нему только
+Миди `192.168.1.139` (и localhost ноутбука). Не открывайте `18090`/`18091`/`11085`
+наружу. Образец конфига — `services/station-proxy/config.example.json`; реальный
+конфиг с VLESS UUID/адресом храните только на ноутбуке (`chmod 600`).
 
 ## 3. Сборка и установка Quasar Bridge
 
@@ -376,7 +384,7 @@ ssh -p 2222 root@192.168.1.139 '
   #   QUASAR_LLM_API_KEY="sk-your-agentrouter-key"  -> реальный ключ
   #   QUASAR_HOME_MCP_URL=""                        -> URL ha-mcp или пусто
   #   при необходимости поправьте QUASAR_LLM_BASE_URL/MODEL/API
-  #   HTTPS_PROXY/HTTP_PROXY="http://192.168.1.147:11085"
+  #   HTTPS_PROXY/HTTP_PROXY="http://192.168.1.237:11085"
   #   NO_PROXY — локальная сеть и домены Яндекса
 '
 ```
@@ -454,7 +462,7 @@ curl -sS -i \
 ```
 
 Если `:18091/spotify` возвращает `404`/`500`, проверьте доступность
-`http://192.168.1.147:11085` и `https://mcp.parallel.ai/mcp` с ноутбука.
+`http://192.168.1.237:11085` и `https://mcp.parallel.ai/mcp` с ноутбука.
 Если прокси отвечает `502`, проверьте доступ к `https://agentrouter.org:443`.
 
 ### 6.2. Миди: Quasar Bridge

@@ -210,7 +210,7 @@ playback (`e.Playback`), затем правила; если правила не
 - API-ключ в репозитории не хранится: он задаётся в `runtime.env` как
   `QUASAR_LLM_API_KEY` (в `runtime.env.example` только заглушка).
 - В `runtime.env.example` также заданы исходящие прокси
-  `HTTPS_PROXY`/`HTTP_PROXY=http://192.168.1.147:11085` и `NO_PROXY` для
+  `HTTPS_PROXY`/`HTTP_PROXY=http://192.168.1.237:11085` и `NO_PROXY` для
   localhost, LAN `192.168.1.0/24`, `192.168.1.139`, `192.168.1.237` и
   яндексовых доменов.
 

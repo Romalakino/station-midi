@@ -8,7 +8,7 @@ User=vladd
 ExecStart=/usr/bin/python3 /home/vladd/.local/bin/spotify-search-helper.py
 Restart=on-failure
 RestartSec=3
-Environment=PARALLEL_MCP_PROXY=http://192.168.1.147:11085
+Environment=PARALLEL_MCP_PROXY=http://192.168.1.237:11085
 
 [Install]
 WantedBy=multi-user.target

@@ -13,7 +13,7 @@
 Снаружи:
 
 - **AgentRouter** (`agentrouter.org`) — LLM API, доступный через локальный UA-прокси на хосте `192.168.1.237:18090`.
-- **Parallel MCP** (`https://mcp.parallel.ai/mcp`) — инструменты `web_search` и `web_fetch` для LLM и для fallback-поиска Spotify; ходит через HTTP-прокси `192.168.1.147:11085`.
+- **Parallel MCP** (`https://mcp.parallel.ai/mcp`) — инструменты `web_search` и `web_fetch` для LLM и для fallback-поиска Spotify; ходит через HTTP-прокси `192.168.1.237:11085`.
 - **Spotify** — Connect-сессия Soloist и (опционально) Web API для поиска треков; при отсутствии ключей Web API поиск делает `spotify-search-helper` на `192.168.1.237:18091`.
 
 ## 2. Компоненты, порты и адреса
@@ -28,7 +28,7 @@
 | Quasar StereoPair volume | колонка | `127.0.0.1:9921` | текущая громкость/состояние колонки |
 | AgentRouter UA-прокси | хост `192.168.1.237` | `0.0.0.0:18090` | приём OpenAI-совместимых запросов, подмена `User-Agent`, проксирование на `agentrouter.org:443` |
 | Spotify search helper | хост `192.168.1.237` | `0.0.0.0:18091` | `GET /spotify?q=...&type=...&explicit=...`, `GET /health`; fallback-поиск URI |
-| HTTP-прокси | `192.168.1.147` | `:11085` | выход в интернет для Parallel MCP и LLM-хоста |
+| `station-proxy` (sing-box) | ноутбук `192.168.1.237` | `0.0.0.0:11085` | выход в интернет для Parallel MCP (VLESS); ufw только для Миди |
 | Яндекс UniProxy | интернет | `wss://uniproxy.alice.yandex.net/uni.ws:443` | ASR/TTS/облачные ответы Алисы |
 | AgentRouter upstream | интернет | `agentrouter.org:443` | LLM-бэкенд |
 | Parallel MCP | интернет | `https://mcp.parallel.ai/mcp` | `web_search`, `web_fetch` |
@@ -88,7 +88,7 @@ QB передаёт исходный запрос/`ContinueRequest` в Янде�
    - заголовок `Authorization: Bearer $QUASAR_LLM_API_KEY` (ключ берётся из окружения `runtime.env`);
    - параметры: `temperature: 0`, `max_tokens: 4096` (переопределён через `llm_chat_parameters`, иначе код ставит 1024), `llm_chat_parameters: {"reasoning_effort":"minimal","max_tokens":4096}`, `parallel_tool_calls: false`.
 3. Запрос попадает в **agentrouter-ua-proxy** (`services/agentrouter-ua-proxy/agentrouter-ua-proxy.py`), который удаляет hop-by-hop заголовки, принудительно ставит `User-Agent: opencode/2.3.2` и `Host: agentrouter.org`, открывает TLS к `agentrouter.org:443` и возвращает ответ. Это обходит 401 от AgentRouter для нестандартных/пустых User-Agent.
-4. **Инструменты:** в `assistant_tools` включён только MCP-сервер `parallel` (`streamable_http`, `https://mcp.parallel.ai/mcp`, `allowed_tools: ["web_search","web_fetch"]`, `timeout_ms: 20000`, `max_result_chars: 4000`). Встроенные `web`, `history`, `time`, `play_sound`, `updates`, `configuration` в конфиге выключены. MCP-сессия создаётся на один ответ, discovery ограничен таймаутом, ошибка MCP убирает только его инструменты. HTTP-запросы к MCP идут через `HTTPS_PROXY=http://192.168.1.147:11085`; `NO_PROXY` исключает localhost, LAN и домены Яндекса.
+4. **Инструменты:** в `assistant_tools` включён только MCP-сервер `parallel` (`streamable_http`, `https://mcp.parallel.ai/mcp`, `allowed_tools: ["web_search","web_fetch"]`, `timeout_ms: 20000`, `max_result_chars: 4000`). Встроенные `web`, `history`, `time`, `play_sound`, `updates`, `configuration` в конфиге выключены. MCP-сессия создаётся на один ответ, discovery ограничен коротким `discovery_timeout_ms: 3000` (вызов инструмента — `timeout_ms: 20000`), ошибка MCP убирает только его инструменты. HTTP-запросы к MCP идут через `HTTPS_PROXY=http://192.168.1.237:11085`; `NO_PROXY` исключает localhost, LAN и домены Яндекса.
 5. Агент может выполнить до 3 раундов и до 4 вызовов инструментов; одинаковые не-read-only вызовы в рамках одного ответа дедуплицируются. Ответ проходит проверку на служебную разметку (`ValidateAnswer`), Markdown/теги не должны попасть в озвучку.
 6. **TTS:** QB формирует `AliceResponse` с текстом и отправляет в Яндекс `TtsGenerate` (`Lang: ru-RU`, `Format: audio/opus`). Полученный Opus-поток возвращается колонке; при `listen_after_reply: true` после ответа микрофон снова открывается для следующего вопроса (Native выставляет `ShouldListen`). Если ответ содержит только звуковые директивы (например, `play_sound`), озвучка подавляется.
 7. Ответ и вопрос сохраняются в `dialogue_context` и (при `conversation_log.enabled=true`) в `runtime/conversations.jsonl` с ротацией (1 МБ × 3 бэкапа).
@@ -210,7 +210,7 @@ QB передаёт исходный запрос/`ContinueRequest` в Янде�
 
 - `runtime.env` (на устройстве) задаёт:
   - `QUASAR_LLM_API_KEY` — ключ AgentRouter (в репозитории плейсхолдер);
-  - `HTTPS_PROXY`/`HTTP_PROXY = http://192.168.1.147:11085` — для исходящих запросов QB (включая MCP);
+  - `HTTPS_PROXY`/`HTTP_PROXY = http://192.168.1.237:11085` — для исходящих запросов QB (включая MCP);
   - `NO_PROXY` — `127.0.0.1`, `localhost`, `192.168.1.0/24`, `192.168.1.139`, `192.168.1.237`, домены Яндекса и `uniproxy*.alice.yandex.net`, чтобы ASR/TTS и LAN-сервисы шли напрямую.
 - `llm_base_url` указывает на LAN-прокси `http://192.168.1.237:18090/v1`, поэтому запрос к LLM не идёт через внешний прокси (адрес в `NO_PROXY`/LAN).
 - MCP-клиент QB использует стандартный `http.Transport` (учитывает `HTTPS_PROXY`) и запрещает cross-origin редиректы; MCP-эндпоинт `mcp.parallel.ai` доступен только через прокси.
@@ -218,7 +218,7 @@ QB передаёт исходный запрос/`ContinueRequest` в Янде�
 
 ### 8.2. Spotify и fallback-поиск
 
-- `spotify-search-helper` (`192.168.1.237:18091`) — HTTP-сервер на Python; `PARALLEL_MCP_PROXY` по умолчанию `http://192.168.1.147:11085`, `PARALLEL_MCP_URL=https://mcp.parallel.ai/mcp`, таймаут 20 с. Он вызывает MCP `web_search` JSON-RPC-запросом, разбирает SSE-ответ, извлекает ссылки `open.spotify.com/...`, кэширует результат на 600 с. Слушает `0.0.0.0:18091`, доступ должен быть ограничен firewall'ом (только Станция).
+- `spotify-search-helper` (`192.168.1.237:18091`) — HTTP-сервер на Python; `PARALLEL_MCP_PROXY` по умолчанию `http://192.168.1.237:11085`, `PARALLEL_MCP_URL=https://mcp.parallel.ai/mcp`, таймаут 20 с. Он вызывает MCP `web_search` JSON-RPC-запросом, разбирает SSE-ответ, извлекает ссылки `open.spotify.com/...`, кэширует результат на 600 с. Слушает `0.0.0.0:18091`, доступ должен быть ограничен firewall'ом (только Станция).
 - `search_and_play.sh` при отсутствии ключей Web API обращается к `http://192.168.1.237:18091/spotify` жёстко зашитым адресом; при наличии ключей использует `api.spotify.com`/`accounts.spotify.com` напрямую или через `SPOTIFY_API_PROXY`/`spotify-network.sh`.
 - **SNI-прокси Spotify (`soloist network`):** `spotify-network.sh` в режиме `auto` проверяет доступность `api.spotify.com`, `accounts.spotify.com`, `spclient.wg.spotify.com`, при необходимости обновляет только свой блок из 4 доменов в `/etc/hosts` (кандидаты IP) и откатывается, если прокси/кандидаты недоступны. Это не меняет системный DNS.
 

@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LISTEN = os.environ.get("SPOTIFY_HELPER_LISTEN", "0.0.0.0:18091")
 MCP_URL = os.environ.get("PARALLEL_MCP_URL", "https://mcp.parallel.ai/mcp")
-PROXY = os.environ.get("PARALLEL_MCP_PROXY", "http://192.168.1.147:11085")
+PROXY = os.environ.get("PARALLEL_MCP_PROXY", "http://192.168.1.237:11085")
 TIMEOUT = float(os.environ.get("PARALLEL_MCP_TIMEOUT", "20"))
 CACHE_TTL = float(os.environ.get("SPOTIFY_HELPER_CACHE_TTL", "600"))
 

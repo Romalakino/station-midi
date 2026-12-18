@@ -19,7 +19,7 @@
 - **LLM с инструментами:** системный промпт, контекст диалога (до 8 реплик, TTL 600 с), журнал диалогов, локальный звук ожидания ответа, MCP-сервер `parallel` с `web_search` и `web_fetch`.
 - **Умный дом отключён:** `QUASAR_HOME_MCP_URL` пуст, правило `home_devices` не подключено; маршрут `home` без Home Assistant принудительно уходит в Яндекс.
 - **Обход 401 от AgentRouter:** локальный прокси `agentrouter-ua-proxy` (`:18090`) подменяет `User-Agent` на `opencode/2.3.2` и проксирует запросы к `agentrouter.org`.
-- **Сеть и прокси:** Parallel MCP и LLM-прокси работают через HTTP-прокси `192.168.1.147:11085`; локальные и яндексовские адреса исключены через `NO_PROXY`.
+- **Сеть и прокси:** всё на ноутбуке `192.168.1.237` (24/7): `agentrouter-ua-proxy :18090`, `spotify-search-helper :18091`, `station-proxy :11085` (VLESS/sing-box для Parallel MCP); комп `192.168.1.147` не используется. Локальные и яндексовские адреса исключены через `NO_PROXY`.
 - **Приветствия и короткие фразы:** «привет», «свет», «чай» и т.п. идут в LLM (правило `greetings_and_short_asr` удалено: при отправке «привет» в Яндекс облако возвращало звук без речи из-за локального IoT-сценария).
 - **Безопасные обновления и откат:** Quasar Bridge умеет сохранять/восстанавливать endpoint прошивки (`control.sh apply|rollback`), Soloist — отключаться и откатываться к `upstream-original` + патчам.
 
@@ -58,7 +58,7 @@
                                          ┌────────────────────────┐
                                          │ Parallel MCP           │
                                          │ web_search / web_fetch │
-                                         │ через 192.168.1.147:   │
+                                         │ через 192.168.1.237:   │
                                          │        11085           │
                                          └────────────────────────┘
                                                      │
@@ -109,7 +109,8 @@ station-midi/
 │   └── etc/                     # asound.conf, init.d/S96quasar-bridge, S99spotify-connect
 ├── services/                    # сервисы на хосте 192.168.1.237
 │   ├── agentrouter-ua-proxy/    # Python-прокси :18090 + systemd unit
-│   └── spotify-search-helper/   # Python-helper :18091 + systemd unit
+│   ├── spotify-search-helper/   # Python-helper :18091 + systemd unit
+│   └── station-proxy/           # sing-box VLESS/HTTP-прокси :11085 + systemd unit
 ├── configs/                     # зарезервировано (пусто)
 └── scripts/                     # зарезервировано (пусто)
 ```
@@ -120,17 +121,20 @@ station-midi/
 
 ### 1. Хостовые сервисы (192.168.1.237)
 
-Нужны Python 3, systemd и доступ к прокси `192.168.1.147:11085`.
+Нужны Python 3, systemd, sing-box и VLESS-конфиг для `station-proxy` на ноутбуке `192.168.1.237:11085`.
 
 ```sh
 # разместить скрипты в путях из unit-файлов (или поправить пути в unit)
 install -Dm755 services/agentrouter-ua-proxy/agentrouter-ua-proxy.py /home/vladd/.local/bin/agentrouter-ua-proxy.py
 install -Dm755 services/spotify-search-helper/spotify-search-helper.py /home/vladd/.local/bin/spotify-search-helper.py
+# station-proxy: положить бинарник sing-box в ~/.local/bin/sing-box, а config.json
+# (по образцу services/station-proxy/config.example.json) — в ~/.config/station-proxy/
 
 sudo cp services/agentrouter-ua-proxy/agentrouter-ua-proxy.service /etc/systemd/system/
 sudo cp services/spotify-search-helper/spotify-search-helper.service /etc/systemd/system/
+sudo cp services/station-proxy/station-proxy.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now agentrouter-ua-proxy spotify-search-helper
+sudo systemctl enable --now agentrouter-ua-proxy spotify-search-helper station-proxy
 
 curl -fsS http://192.168.1.237:18091/health   # ожидается: ok
 ```
@@ -155,8 +159,8 @@ adb shell "chmod +x /etc/init.d/S96quasar-bridge /etc/init.d/S99spotify-connect 
 # /data/opt/quasar-bridge/runtime.env — по образцу runtime.env.example
 #   QUASAR_LLM_API_KEY="<ваш ключ AgentRouter>"
 #   QUASAR_HOME_MCP_URL=""
-#   HTTPS_PROXY="http://192.168.1.147:11085"
-#   HTTP_PROXY="http://192.168.1.147:11085"
+#   HTTPS_PROXY="http://192.168.1.237:11085"
+#   HTTP_PROXY="http://192.168.1.237:11085"
 #   NO_PROXY="127.0.0.1,localhost,192.168.1.0/24,192.168.1.139,192.168.1.237,.yandex.net,.yandex.ru,.yandex.com,yandex.net,yandex.ru,yandex.com,uniproxy.alice.yandex.net,uniproxy-quic.alice.yandex.net"
 chmod 600 /data/opt/quasar-bridge/runtime.env
 
@@ -193,7 +197,7 @@ Endpoint прошивки колонки на `ws://127.0.0.1:8443/uni.ws` пр�
 - **Реальные секреты должны жить только на устройстве/хосте:** `runtime.env`, `spotify_api.conf`, `config.env`, `chatgpt-auth.json`, `endpoint-backup.json`, OAuth-токены и журналы диалогов. Не коммитьте их; права `600`/`umask 077` уже выставляются скриптами.
 - **Quasar Bridge** слушает `127.0.0.1:8443` с `allowed_ips: ["127.0.0.1", "::1"]`. Веб-панель диагностики — `127.0.0.1:2704` (`network_access: false`); открывайте её через SSH-туннель, а не наружу.
 - **Хостовые сервисы** слушают `0.0.0.0:18090` и `0.0.0.0:18091`; ограничьте доступ firewall/ufw (особенно `spotify-search-helper` — только со Станции).
-- **Прокси** `192.168.1.147:11085` используется для Parallel MCP и LLM; локальные адреса и Яндекс исключены через `NO_PROXY`, чтобы не ломать ASR/TTS и обращения к LAN.
+- **Прокси** `192.168.1.237:11085` используется для Parallel MCP и LLM; локальные адреса и Яндекс исключены через `NO_PROXY`, чтобы не ломать ASR/TTS и обращения к LAN.
 - **Логи** Quasar Bridge не пишут payload'ы и ключи; `soloist doctor` маскирует секреты. Всё равно не публикуйте сырые логи без просмотра.
 
 ## Требования
@@ -201,7 +205,7 @@ Endpoint прошивки колонки на `ws://127.0.0.1:8443/uni.ws` пр�
 - **Колонка:** Яндекс Станция Миди (`cucumber`), Linux aarch64, root/ADB, BusyBox sh, `curl`, `flock`, `amixer`; для Soloist — Spotify Premium и ключ Soloist API.
 - **Хост сервисов:** Linux с systemd и Python 3 (пути в unit-файлах сейчас указывают на пользователя `vladd` и `/home/vladd/.local/bin`).
 - **LLM:** ключ AgentRouter для `deepseek-v4.1-flash` (OpenAI-совместимый Chat Completions).
-- **Сеть:** доступ хоста к `agentrouter.org:443` и `mcp.parallel.ai:443` (через прокси `192.168.1.147:11085`), доступ колонки к хосту `192.168.1.237:18090` и `:18091`, к Яндексу и Spotify.
+- **Сеть:** доступ хоста к `agentrouter.org:443` и `mcp.parallel.ai:443` (через прокси `192.168.1.237:11085`), доступ колонки к хосту `192.168.1.237:18090` и `:18091`, к Яндексу и Spotify.
 - **Spotify:** для голосового поиска — либо `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET` в `spotify_api.conf`, либо работающий `spotify-search-helper` на `:18091`.
 - **Опционально:** Home Assistant MCP (`QUASAR_HOME_MCP_URL`) — сейчас отключён.
 

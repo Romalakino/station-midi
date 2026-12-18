@@ -1,0 +1,47 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {"type": "local", "tag": "system-dns"},
+      {"type": "udp", "tag": "proxy-dns", "server": "9.9.9.9", "server_port": 53, "detour": "proxy"},
+      {"type": "https", "tag": "roblox-dns", "server": "9.9.9.9", "server_port": 443, "path": "/dns-query", "tls": {"enabled": true, "server_name": "dns.quad9.net"}, "detour": "proxy"}
+    ],
+    "rules": [
+      {"domain_suffix": ["roblox.com", "robloxlabs.com", "roblox.cn", "rbxcdn.com", "rbxtrk.com", "rbx.com"], "server": "roblox-dns"}
+    ],
+    "final": "proxy-dns",
+    "strategy": "ipv4_only"
+  },
+  "inbounds": [
+    {"type": "mixed", "tag": "mixed-in", "listen": "0.0.0.0", "listen_port": 11085}
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "proxy",
+      "server": "your-vless-host.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-000000000000",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "your-vless-host.example.com",
+        "utls": {"enabled": true, "fingerprint": "firefox"}
+      }
+    },
+    {"type": "direct", "tag": "direct"}
+  ],
+  "route": {
+    "rules": [
+      {"action": "sniff"},
+      {"domain_suffix": ["roblox.com", "robloxlabs.com", "roblox.cn", "rbxcdn.com", "rbxtrk.com", "rbx.com"], "action": "resolve", "server": "roblox-dns"},
+      {"domain_suffix": ["roblox.com", "robloxlabs.com", "roblox.cn", "rbxcdn.com", "rbxtrk.com", "rbx.com"], "outbound": "direct"},
+      {"ip_cidr": ["128.116.0.0/17", "103.140.28.0/23", "141.193.3.0/24", "205.201.62.0/24"], "outbound": "direct"}
+    ],
+    "final": "proxy",
+    "default_domain_resolver": "system-dns"
+  }
+}

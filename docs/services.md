@@ -11,7 +11,7 @@
 | --- | --- | --- | --- |
 | `agentrouter-ua-proxy` | ноутбук `192.168.1.237` | `0.0.0.0:18090` | HTTP-прокси к `agentrouter.org` с принудительным `User-Agent` |
 | `spotify-search-helper` | ноутбук `192.168.1.237` | `0.0.0.0:18091` | Поиск Spotify URI через Parallel MCP (fallback для Soloist) |
-| VPN/HTTP-прокси | компьютер `192.168.1.147` | `192.168.1.147:11085` | Выход в интернет для Parallel MCP и других внешних запросов |
+| `station-proxy` (sing-box) | ноутбук `192.168.1.237` | `0.0.0.0:11085` | VLESS/HTTP-прокси для Parallel MCP; ufw только для Миди |
 | SSH на Миди | Станция Миди `192.168.1.139` | `192.168.1.139:2222` | root-доступ к колонке |
 | Quasar Bridge | Миди | `127.0.0.1:8443` | Голосовой мост Алиса ↔ LLM/Яндекс |
 | Soloist | Миди | `127.0.0.1:9090` (ctl) | Spotify Connect + голосовой поиск/управление |
@@ -26,14 +26,14 @@
    поэтому запрос к ноутбуку не уходит в VPN-прокси.
 2. **Parallel MCP из Quasar Bridge.** MCP-сервер `parallel`
    (`https://mcp.parallel.ai/mcp`) не входит в `NO_PROXY`, поэтому запросы
-   к нему с Миди идут через `HTTP_PROXY`/`HTTPS_PROXY = http://192.168.1.147:11085`.
+   к нему с Миди идут через `HTTP_PROXY`/`HTTPS_PROXY = http://192.168.1.237:11085`.
    Яндекс-домены и `uniproxy*.alice.yandex.net` в `NO_PROXY` идут напрямую.
 3. **Soloist fallback-поиск → helper.** Если в `/data/opt/soloist/spotify_api.conf`
    нет `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET`, пропатченный
    `scripts/search_and_play.sh` обращается к
    `http://192.168.1.237:18091/spotify?q=...&type=...&explicit=...`.
    Helper, в свою очередь, вызывает Parallel MCP через
-   `PARALLEL_MCP_PROXY=http://192.168.1.147:11085`.
+   `PARALLEL_MCP_PROXY=http://192.168.1.237:11085`.
 4. **Администрирование.** Ноутбук подключается к Миди по SSH на порт `2222`.
 
 Схема:
@@ -48,8 +48,8 @@
           │ HTTPS                    │ HTTPS через HTTP-прокси
           │                          │
   ┌───────┴───────────┐      ┌───────┴──────────────┐
-  │ 192.168.1.237     │      │ 192.168.1.147:11085  │
-  │ agentrouter-ua-   │      │ VPN/HTTP-прокси      │
+  │ 192.168.1.237     │      │ 192.168.1.237:11085  │
+  │ agentrouter-ua-   │      │ station-proxy        │
   │ proxy :18090      │      └───────▲──────────────┘
   │ spotify-search-   │              │
   │ helper :18091 ────┼──────────────┘
@@ -119,7 +119,7 @@ curl -sS -G \
 | --- | --- | --- |
 | `SPOTIFY_HELPER_LISTEN` | `0.0.0.0:18091` | Адрес и порт прослушивания (`host:port`) |
 | `PARALLEL_MCP_URL` | `https://mcp.parallel.ai/mcp` | URL MCP-сервера Parallel |
-| `PARALLEL_MCP_PROXY` | `http://192.168.1.147:11085` | HTTP-прокси для запросов к MCP (в unit задан явно) |
+| `PARALLEL_MCP_PROXY` | `http://192.168.1.237:11085` | HTTP-прокси для запросов к MCP (в unit задан явно) |
 | `PARALLEL_MCP_TIMEOUT` | `20` | Таймаут запроса к MCP, секунды |
 | `SPOTIFY_HELPER_CACHE_TTL` | `600` | Время жизни записи кэша, секунды |
 
@@ -147,7 +147,7 @@ User=vladd
 ExecStart=/usr/bin/python3 /home/vladd/.local/bin/spotify-search-helper.py
 Restart=on-failure
 RestartSec=3
-Environment=PARALLEL_MCP_PROXY=http://192.168.1.147:11085
+Environment=PARALLEL_MCP_PROXY=http://192.168.1.237:11085
 
 [Install]
 WantedBy=multi-user.target
@@ -219,12 +219,61 @@ WantedBy=multi-user.target
 `Restart=always`, перезапуск через 2 секунды, `NoNewPrivileges=true`, запуск от
 `vladd:vladd`.
 
+## 3a. `station-proxy` (sing-box, VLESS)
+
+Файлы:
+
+- `services/station-proxy/station-proxy.service` — systemd-юнит;
+- `services/station-proxy/config.example.json` — пример конфигурации sing-box с плейсхолдерами (реальный конфиг с VLESS UUID/адресом в репозиторий не входит).
+
+### Назначение
+
+Локальный HTTP/SOCKS-прокси на ноутбуке `192.168.1.237:11085` для выхода к Parallel MCP (`https://mcp.parallel.ai/mcp`). Раньше прокси работал на компьютере `192.168.1.147`, но тот выключался; теперь весь стенд живёт на ноутбуке, который работает 24/7.
+
+### Установка
+
+```sh
+# официальный бинарник sing-box (linux-amd64)
+mkdir -p ~/.local/bin ~/.config/station-proxy
+install -m 755 /path/to/sing-box ~/.local/bin/sing-box
+install -m 600 /path/to/config.json ~/.config/station-proxy/config.json
+sudo install -m 644 services/station-proxy/station-proxy.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now station-proxy
+```
+
+В `config.json` нужны:
+
+- `inbounds`: `mixed` на `0.0.0.0:11085`;
+- `outbounds`: `vless` с параметрами вашего сервера (`server`, `server_port`, `uuid`, `flow`, `tls`) и `direct`;
+- `route.final`: `proxy`.
+
+Юнит ждёт появления default route в `ExecStartPre` (до 60 с), чтобы не падать с `missing default interface` при старте раньше DHCP, и перезапускается при сбоях (`Restart=always`).
+
+### Проверка
+
+```sh
+systemctl is-active station-proxy
+curl -sS -m 15 -x http://127.0.0.1:11085 -o /dev/null -w '%{http_code} %{time_total}\n' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' \
+  https://mcp.parallel.ai/mcp
+# ожидается 200 и ~1 с
+```
+
+С Миди:
+
+```sh
+curl -sS -m 15 -x http://192.168.1.237:11085 -o /dev/null -w '%{http_code}\n' https://mcp.parallel.ai/mcp
+```
+
 ## 4. Сеть, порты и `ufw`
 
 Адреса стенда:
 
 - ноутбук: `192.168.1.237` — здесь работают оба Python-сервиса;
-- компьютер с VPN/HTTP-прокси: `192.168.1.147:11085`;
+- ноутбук `192.168.1.237`: `agentrouter-ua-proxy :18090`, `spotify-search-helper :18091`, `station-proxy :11085` (VLESS/sing-box);
 - Миди: `192.168.1.139`, SSH на порту `2222`;
 - локальная сеть: `192.168.1.0/24`.
 
@@ -234,7 +283,7 @@ WantedBy=multi-user.target
 | --- | --- | --- |
 | `18090/tcp` | `agentrouter-ua-proxy` | Миди (`192.168.1.139`), при необходимости локальный localhost |
 | `18091/tcp` | `spotify-search-helper` | только Миди (`192.168.1.139`) |
-| `11085/tcp` на `192.168.1.147` | VPN/HTTP-прокси | ноутбук `192.168.1.237` и Миди `192.168.1.139` |
+| `11085/tcp` на `192.168.1.237` | `station-proxy` (sing-box) | Миди `192.168.1.139` и localhost ноутбука |
 
 Оба сервиса слушают `0.0.0.0`, поэтому доступ должен ограничиваться файрволом.
 Пример правил `ufw` на ноутбуке (не открывать порты в интернет):
@@ -242,12 +291,13 @@ WantedBy=multi-user.target
 ```sh
 sudo ufw allow from 192.168.1.139 to any port 18090 proto tcp comment 'agentrouter proxy for Midi'
 sudo ufw allow from 192.168.1.139 to any port 18091 proto tcp comment 'spotify helper for Midi'
+sudo ufw allow from 192.168.1.139 to any port 11085 proto tcp comment 'station proxy for Midi'
 sudo ufw status numbered
 ```
 
-На компьютере `192.168.1.147` прокси `11085` должен принимать подключения от
-`192.168.1.237` и `192.168.1.139` (конкретные правила зависят от того, чем
-поднят прокси). SSH на Миди `2222` также стоит ограничить локальной сетью.
+На ноутбуке `192.168.1.237` прокси `station-proxy` (`sing-box`) слушает `0.0.0.0:11085`;
+`ufw` пускает только Миди `192.168.1.139` (и localhost). Комп `192.168.1.147`
+для работы стенда больше не используется. SSH на Миди `2222` также стоит ограничить локальной сетью.
 
 ## 5. systemd-юниты ноутбука
 
@@ -255,14 +305,15 @@ sudo ufw status numbered
 | --- | --- | --- |
 | `services/spotify-search-helper/spotify-search-helper.service` | `/etc/systemd/system/spotify-search-helper.service` | `spotify-search-helper` |
 | `services/agentrouter-ua-proxy/agentrouter-ua-proxy.service` | `/etc/systemd/system/agentrouter-ua-proxy.service` | `agentrouter-ua-proxy` |
+| `services/station-proxy/station-proxy.service` | `/etc/systemd/system/station-proxy.service` | `station-proxy` |
 
 Типовые команды:
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now agentrouter-ua-proxy spotify-search-helper
-systemctl status agentrouter-ua-proxy spotify-search-helper
-journalctl -u agentrouter-ua-proxy -u spotify-search-helper -f
+sudo systemctl enable --now agentrouter-ua-proxy spotify-search-helper station-proxy
+systemctl status agentrouter-ua-proxy spotify-search-helper station-proxy
+journalctl -u agentrouter-ua-proxy -u spotify-search-helper -u station-proxy -f
 ```
 
 Скрипты должны лежать в `/home/vladd/.local/bin/` с правом на запуск
@@ -388,7 +439,7 @@ Quasar Bridge поднимает WebSocket-мост, Soloist — плеер и �
   `default_route: llm`, классификатор выключен. Ключей в `config.json` нет.
 - `/data/opt/quasar-bridge/runtime.env` — ключ LLM (`QUASAR_LLM_API_KEY`),
   опциональный `QUASAR_HOME_MCP_URL`, адрес LLM и модель, `HTTP_PROXY`/
-  `HTTPS_PROXY` на `192.168.1.147:11085`, `NO_PROXY` для локальной сети и Яндекса.
+  `HTTPS_PROXY` на `192.168.1.237:11085`, `NO_PROXY` для локальной сети и Яндекса.
   В репозитории лежит только `runtime.env.example` с плейсхолдером
   `sk-your-agentrouter-key`.
 - `/data/opt/soloist/spotify_api.conf` — опциональные ключи Spotify Web API.

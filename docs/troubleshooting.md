@@ -125,18 +125,18 @@ curl -sS -D- http://192.168.1.237:18090/v1/chat/completions \
 3. На колонке: `sh /data/opt/quasar-bridge/app/control.sh check-backends` (проверка LLM) и `tail -n 50 /data/opt/quasar-bridge/service.log`.
 4. Если 401 остаётся при рабочем прокси — проверьте ключ/баланс в AgentRouter; прокси не подменяет `Authorization`.
 
-## 6. MCP недоступен (прокси `192.168.1.147:11085`)
+## 6. MCP недоступен (прокси `192.168.1.237:11085`)
 
 **Симптом:** LLM отвечает без веб-поиска; в логах QB `mcp_server ... ready=false`, `MCP check failed`, `MCP connection or initialization failed`; `web_search`/`web_fetch` отсутствуют.
 
-**Причина:** Parallel MCP (`https://mcp.parallel.ai/mcp`) доступен только через HTTP-прокси `192.168.1.147:11085`. Прокси задаётся в `runtime.env` QB (`HTTPS_PROXY`/`HTTP_PROXY`) и в `PARALLEL_MCP_PROXY` для `spotify-search-helper`. Если прокси недоступен/не пускает `mcp.parallel.ai` или в `NO_PROXY` ошибочно попал `parallel.ai`, MCP не подключится.
+**Причина:** Parallel MCP (`https://mcp.parallel.ai/mcp`) доступен только через HTTP-прокси `192.168.1.237:11085`. Прокси задаётся в `runtime.env` QB (`HTTPS_PROXY`/`HTTP_PROXY`) и в `PARALLEL_MCP_PROXY` для `spotify-search-helper`. Если прокси недоступен/не пускает `mcp.parallel.ai` или в `NO_PROXY` ошибочно попал `parallel.ai`, MCP не подключится.
 
 **Диагностика:**
 
 ```sh
 # на хосте
 systemctl status spotify-search-helper --no-pager
-curl -sS -x http://192.168.1.147:11085 -I https://mcp.parallel.ai/mcp | head
+curl -sS -x http://192.168.1.237:11085 -I https://mcp.parallel.ai/mcp | head
 env | grep -i proxy
 
 # на колонке
@@ -147,11 +147,11 @@ sh /data/opt/quasar-bridge/app/start.sh -check-mcp
 
 **Решение:**
 
-1. Проверить доступность прокси с хоста: `curl -x http://192.168.1.147:11085 -I https://mcp.parallel.ai/mcp` (ожидается HTTP-ответ, не таймаут).
+1. Проверить доступность прокси с хоста: `curl -x http://192.168.1.237:11085 -I https://mcp.parallel.ai/mcp` (ожидается HTTP-ответ, не таймаут).
 2. Убедиться, что в `runtime.env`:
    ```sh
-   HTTPS_PROXY="http://192.168.1.147:11085"
-   HTTP_PROXY="http://192.168.1.147:11085"
+   HTTPS_PROXY="http://192.168.1.237:11085"
+   HTTP_PROXY="http://192.168.1.237:11085"
    NO_PROXY="127.0.0.1,localhost,192.168.1.0/24,192.168.1.139,192.168.1.237,.yandex.net,.yandex.ru,.yandex.com,yandex.net,yandex.ru,yandex.com,uniproxy.alice.yandex.net,uniproxy-quic.alice.yandex.net"
    ```
    `mcp.parallel.ai` не должен быть в `NO_PROXY`.
@@ -162,7 +162,7 @@ sh /data/opt/quasar-bridge/app/start.sh -check-mcp
 
 **Симптом:** голосовая команда «включи песню …» не запускает трек; в `/tmp/soloist-search.log` есть `[search] Spotify API keys not set; trying fallback search helper`, затем `Missing Spotify API keys and fallback helper failed` или `not found`.
 
-**Причина:** в `spotify_api.conf` нет `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET`, поэтому `search_and_play.sh` использует fallback-помощник на `http://192.168.1.237:18091/spotify`. Помощник обращается к Parallel MCP через прокси `192.168.1.147:11085` и возвращает `spotify:` URI. Если сервис не запущен, недоступен с колонки, не проходит прокси или не находит ссылку — поиск не срабатывает.
+**Причина:** в `spotify_api.conf` нет `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET`, поэтому `search_and_play.sh` использует fallback-помощник на `http://192.168.1.237:18091/spotify`. Помощник обращается к Parallel MCP через прокси `192.168.1.237:11085` и возвращает `spotify:` URI. Если сервис не запущен, недоступен с колонки, не проходит прокси или не находит ссылку — поиск не срабатывает.
 
 **Диагностика:**
 
@@ -182,7 +182,7 @@ tail -n 80 /tmp/soloist-search.log
 
 1. Убедиться, что `spotify-search-helper` запущен (`sudo systemctl enable --now spotify-search-helper`) и слушает `0.0.0.0:18091` (`ss -ltnp | grep 18091`).
 2. Проверить, что колонка видит хост `192.168.1.237:18091`: firewall/ufw на хосте должен разрешать этот порт только со Станции; адрес в `search_and_play.sh` (`fallback_catalog`) жёстко указывает на `192.168.1.237:18091`.
-3. Проверить прокси для helper: в unit-файле `Environment=PARALLEL_MCP_PROXY=http://192.168.1.147:11085`; прокси должен пускать `mcp.parallel.ai` (см. раздел 5).
+3. Проверить прокси для helper: в unit-файле `Environment=PARALLEL_MCP_PROXY=http://192.168.1.237:11085`; прокси должен пускать `mcp.parallel.ai` (см. раздел 5).
 4. Помощник ищет через `web_search` (`site:open.spotify.com ...`) и выбирает кандидата по названию; для редких/неоднозначных запросов возможен `404 not found` — сформулируйте точнее или добавьте ключи Spotify Web API в `spotify_api.conf` (тогда fallback не используется).
 5. Перезапустите сервис после правок: `sudo systemctl restart spotify-search-helper`.
 
@@ -317,7 +317,7 @@ cat /proc/asound/card0/pcm0p/sub0/status | head -3
 **Симптом:** простой вопрос без поиска обрабатывается ~30–40 с. В `service.log`:
 `native_route_decision route=llm` → через ~20 с `mcp_server name=parallel tools=0 ready=false` → ещё ~8 с до `native_route`.
 
-**Причина:** `Agent.complete` синхронно вызывает `Tools.ForRequest` → `discoverMCP` (initialize + `tools/list`) **до первого запроса к LLM**. Раньше discovery использовал общий `timeout_ms: 20000`, поэтому при недоступном MCP каждый ответ ждал 20 с. В инциденте 18.12.2026 комп-прокси `192.168.1.147` был выключен (загрузился в 11:52:44 UTC, запрос был в 11:51:07 UTC), TCP-коннект к `192.168.1.147:11085` висел до таймаута. Промпт на это не влияет: discovery идёт до вызова модели.
+**Причина:** `Agent.complete` синхронно вызывает `Tools.ForRequest` → `discoverMCP` (initialize + `tools/list`) **до первого запроса к LLM**. Раньше discovery использовал общий `timeout_ms: 20000`, поэтому при недоступном MCP каждый ответ ждал 20 с. В инциденте 18.12.2026 прокси тогда ещё был на компе `192.168.1.147`, и комп был выключен (загрузился в 11:52:44 UTC, запрос был в 11:51:07 UTC), TCP-коннект к прокси висел до таймаута. После этого прокси перенесён на ноутбук `192.168.1.237:11085` (`station-proxy`), который работает 24/7. Промпт на это не влияет: discovery идёт до вызова модели.
 
 **Что сделано:**
 - В Quasar Bridge добавлен `discovery_timeout_ms` (в `MCPServerConfig`), в конфиге `parallel` стоит `3000`; `timeout_ms: 20000` остался для самого вызова `web_search`/`web_fetch`.
@@ -333,4 +333,4 @@ grep -A6 '"mcp_servers"' /data/opt/quasar-bridge/config.json
 sh /data/opt/quasar-bridge/app/control.sh check-backends
 ```
 
-Если 192.168.1.147 используется как прокси для колонки — он должен быть включён; при выключенном хосте простой ответ теперь ждёт максимум ~3 с discovery, а не 20 с.
+Прокси теперь на ноутбуке `192.168.1.237:11085` (`station-proxy`, 24/7); комп `192.168.1.147` для работы стенда не нужен. Даже при недоступном прокси простой ответ ждёт максимум ~3 с discovery, а не 20 с.
