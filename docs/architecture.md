@@ -99,8 +99,10 @@ QB передаёт исходный запрос/`ContinueRequest` в Янде�
 
 - `Complete`/начало ответа LLM → `Set("white")` (белый);
 - вызов `web_search`/`web_fetch` → `Set("blue")` (синий), по завершении — обратно `Set("white")`;
-- завершение/отмена/ошибка/TTL запроса, `discardStale`, конец воспроизведения (`OnSoundPlayerEndTime`/`OnPlayerEnd`) → `Release()`: яркость 0 и возврат trigger `ledfb-ring`, чтобы `maind` снова мог рисовать анимации Алисы;
-- при старте `ledring.Heal()` проверяет, не остался ли trigger в `[none]`, и восстанавливает `ledfb-ring`.
+- на время аренды Quasar Bridge пишет `/tmp/led.owner` (`quasar <unix_ms>`, TTL 1.5 с, heartbeat 400 мс). Soloist проверяет аренду в `led_foreign_owner()` и, пока она активна, не пишет в sysfs и не вызывает `led_all_off()`; после истечения TTL (например, при падении QB) сам возвращает себе кольцо;
+- завершение/отмена/ошибка/TTL запроса, `discardStale`, конец воспроизведения (`OnSoundPlayerEndTime`/`OnPlayerEnd`) → `Release()`: яркость 0, возврат trigger `ledfb-ring` и удаление аренды, чтобы `maind`/Soloist снова могли рисовать; повторный `Release()` без аренды — no-op;
+- при старте `ledring.Heal()` удаляет устаревшую аренду и проверяет, не остался ли trigger в `[none]`, восстанавливая `ledfb-ring`;
+- Soloist раз в 2 с проверяет `led_foreign_owner()`/`led_trigger_is_none()`: если никто не рисует, аренды нет, а триггер остался в `[none]` после сбоя, вызывает `led_all_off()` и возвращает `ledfb-ring`.
 
 ## 4. Музыкальный поток Spotify
 
@@ -228,8 +230,8 @@ QB передаёт исходный запрос/`ContinueRequest` в Янде�
 
 ## 9. Состояние, надёжность и наблюдаемость
 
-- **Quasar Bridge:** `service.log` (stdout/stderr, JSON-логи), `runtime/conversations.jsonl` (если включён), health `GET /healthz` (режим, счётчики кадров, revision правил, статус MCP/Home Assistant, подписки), веб-панель `:2704`. Перезагрузка только маршрутизации по `SIGHUP` без перезапуска; смена остальных настроек требует рестарта. `control.sh` проверяет PID по `readlink /proc/<pid>/exe`, health и блокировку `/tmp/quasar-bridge-service.lock`.
-- **Soloist:** `soloist` (PID `data/soloist.pid`), `soloist-bridge` (`data/bridge.pid`), `soloist-ram-guard.sh` (активация, zram, чистка кэша, сетевой чек раз в час), `data/requests/` (generation, locks, token, cooldown, mode, led, tts, track, selection, control.log). `stop.sh` аккуратно проверяет PID/`comm`/`exe`, чтобы не убить чужой процесс после перезагрузки.
+- **Quasar Bridge:** `service.log` (stdout/stderr, JSON-логи), `watchdog.log` (супервизор), `runtime/conversations.jsonl` (если включён), health `GET /healthz` (режим, счётчики кадров, revision правил, статус MCP/Home Assistant, подписки), веб-панель `:2704`. Перезагрузка только маршрутизации по `SIGHUP` без перезапуска; смена остальных настроек требует рестарта. `control.sh` проверяет PID по `readlink /proc/<pid>/exe`, health и блокировку `/tmp/quasar-bridge-service.lock`; `start` запускает `watchdog.sh`, `stop` останавливает его, `start` при живом, но нездоровом процессе перезапускает Bridge. Watchdog подрезает `service.log`/`watchdog.log` на месте и раз в сутки запускает `backup.sh --if-due` (`/data/opt/backups/`, 5 копий, права `700`/`600`).
+- **Soloist:** `soloist` (PID `data/soloist.pid`), `soloist-bridge` (`data/bridge.pid`), `soloist-ram-guard.sh` (активация, zram, чистка кэша, подрезка `/tmp/soloist*.log` раз в 30 с, сетевой чек раз в час), `data/requests/` (generation, locks, token, cooldown, mode, led, tts, track, selection, control.log). `start.sh` выставляет `umask 077`, `stop.sh` аккуратно проверяет PID/`comm`/`exe` и возвращает `ledfb-ring` при остановке, чтобы не убить чужой процесс и не оставить кольцо отключённым.
 - **Fallback-helper:** `/health` → `ok`, логи в stderr (systemd journal), кэш в памяти процесса.
 - **Мониторинг:** на колонке `wget http://127.0.0.1:8443/healthz`, `soloist status`, `soloist doctor --offline`, `tail /tmp/soloist*.log`, `sh /data/opt/quasar-bridge/app/control.sh logs`; на хосте `systemctl status agentrouter-ua-proxy spotify-search-helper`, `journalctl -u ...`.
 

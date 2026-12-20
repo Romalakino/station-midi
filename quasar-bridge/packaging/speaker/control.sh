@@ -8,8 +8,34 @@ pidfile=$state/bridge.pid
 # BusyBox firmware clears /tmp at boot; a power loss must not leave autostart locked.
 lock=/tmp/quasar-bridge-service.lock
 health=http://127.0.0.1:8443/healthz
+watchdog_pidfile=/tmp/quasar-bridge-watchdog.pid
 fail() { echo "$*" >&2; exit 1; }
 healthy() { wget -q -T 2 -t 1 -O /dev/null "$health" 2>/dev/null; }
+watchdog_running() {
+ test -s "$watchdog_pidfile" || return 1
+ wpid=$(cat "$watchdog_pidfile")
+ case "$wpid" in ''|*[!0-9]*) return 1 ;; esac
+ test "$wpid" -gt 1 || return 1
+ kill -0 "$wpid" 2>/dev/null || return 1
+ tr '\0' ' ' < "/proc/$wpid/cmdline" 2>/dev/null | grep -q 'watchdog.sh'
+}
+start_watchdog() {
+ [ -x "$package/watchdog.sh" ] || return 0
+ watchdog_running && return 0
+ nohup sh "$package/watchdog.sh" >> "$state/watchdog.log" 2>&1 < /dev/null &
+ echo "$!" > "$watchdog_pidfile"
+}
+stop_watchdog() {
+ if watchdog_running; then
+  kill "$(cat "$watchdog_pidfile")" 2>/dev/null || true
+  i=0
+  while watchdog_running; do
+   i=$((i+1)); test "$i" -lt 10 || break
+   sleep 1
+  done
+ fi
+ rm -f "$watchdog_pidfile"
+}
 running() {
  test -s "$pidfile" || return 1
  pid=$(cat "$pidfile")
@@ -19,7 +45,11 @@ running() {
  test "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$package/bin/quasar-bridge" && kill -0 "$pid" 2>/dev/null
 }
 start() {
- if running; then healthy; return; fi
+ if running; then
+  if healthy; then return; fi
+  echo 'Bridge process is unhealthy; restarting.'
+  stop
+ fi
  if healthy; then fail 'Port 8443 already serves another bridge; stop its old launcher first.'; fi
  sh "$package/start.sh" -check-config
  if [ -f "$state/service.log" ] && [ "$(wc -c < "$state/service.log")" -gt 1048576 ]; then
@@ -30,7 +60,7 @@ start() {
  i=0
  while [ "$i" -lt 15 ]; do
   sleep 1
-  if running && healthy; then echo 'Bridge started and healthy'; return; fi
+  if running && healthy; then echo 'Bridge started and healthy'; start_watchdog; return; fi
   kill -0 "$(cat "$pidfile")" 2>/dev/null || break
   i=$((i+1))
  done
@@ -38,6 +68,7 @@ start() {
  fail "Bridge did not become ready; inspect $state/service.log"
 }
 stop() {
+ if [ "${QUASAR_KEEP_WATCHDOG:-0}" != 1 ]; then stop_watchdog; fi
  if running; then
   kill "$pid"
   i=0

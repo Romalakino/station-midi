@@ -80,10 +80,16 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
   - `white` — `255,255,255`;
   - `blue` — `0,80,255`;
   - прочее — `0,0,0`.
-- `Release()` гасит все каналы (`0,0,0`) и возвращает `trigger` в `ledfb-ring`,
-  чтобы `maind` снова мог рисовать на кольце.
-- `Heal()` при старте проверяет `trigger`: если там `[none]`, вызывает
-  `Release()`.
+- `Set()` дополнительно пишет аренду `/tmp/led.owner` (`quasar <unix_ms>`,
+  TTL 1.5 с, heartbeat каждые 400 мс) и обновляет её, пока запрос активен.
+  `Soloist` читает эту аренду и на время работы LLM/поиска не трогает sysfs;
+  при падении Bridge аренда истекает сама через ~1.5 с.
+- `Release()` гасит все каналы (`0,0,0`), возвращает `trigger` в `ledfb-ring`,
+  удаляет аренду и только после этого Soloist снова может рисовать эквалайзер.
+  Повторные вызовы `Release()` без активной аренды — no-op и не сбивают
+  подсветку Soloist.
+- `Heal()` при старте удаляет устаревшую аренду и проверяет `trigger`: если
+  там `[none]`, восстанавливает `ledfb-ring` и гасит каналы.
 
 Точки использования:
 
@@ -98,6 +104,26 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
   (90 с), при `CancelRequest`, при отмене/ошибке/отменённом `p.ctx`,
   при ошибке `reply` и в `discardStale`. Это гарантирует возврат триггера
   `ledfb-ring`, даже если запрос прерван.
+
+### Watchdog, ротация логов и автобэкапы
+
+- `packaging/speaker/watchdog.sh` запускается из `control.sh start` и пишет PID
+  в `/tmp/quasar-bridge-watchdog.pid`. Раз в 15 с проверяет `control.sh status`;
+  после двух подряд неудач (процесс упал или `/healthz` не отвечает) перезапускает
+  Bridge через `control.sh start` (не более 5 попыток за 10 минут). Явный
+  `control.sh stop` сначала останавливает watchdog, поэтому ручной стоп не
+  отменяется.
+- Watchdog также подрезает `service.log` (>2 МБ, оставляет 2000 строк) и свой
+  `watchdog.log` (>256 КБ, оставляет 500 строк) на месте, не разрывая
+  append-дескриптор, и раз в сутки запускает `backup.sh --if-due`.
+- `packaging/speaker/backup.sh` копирует `config.json`, `runtime.env`,
+  `endpoint-backup.json`, конфиги Soloist, `/etc/asound.conf`, init-скрипты,
+  `/etc/hosts` и `quasar.cfg` в `/data/opt/backups/YYYYMMDD-HHMMSS/` с правами
+  `700`/`600`, хранит 5 последних копий и отмечает время в `.last`.
+- В `start.sh` Soloist добавлен `umask 077` и подрезка `/tmp/soloist*.log` при
+  старте; `soloist-ram-guard.sh` раз в 30 с подрезает эти логи (>256 КБ,
+  оставляет 500 строк). `stop.sh` при остановке возвращает `ledfb-ring`, если
+  триггер остался в `[none]` и нет активной аренды Quasar Bridge.
 
 ### `listenOnStreamStart` для LLM
 

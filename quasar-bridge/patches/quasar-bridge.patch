@@ -1104,10 +1104,10 @@ index 543f9d7..3b240c8 100644
  }
 diff --git a/internal/ledring/ledring.go b/internal/ledring/ledring.go
 new file mode 100644
-index 0000000..fa66033
+index 0000000..f313c21
 --- /dev/null
 +++ b/internal/ledring/ledring.go
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,175 @@
 +package ledring
 +
 +import (
@@ -1116,57 +1116,148 @@ index 0000000..fa66033
 +	"strconv"
 +	"strings"
 +	"sync"
++	"time"
 +)
 +
 +const (
-+	ledsRoot = "/sys/class/leds"
-+	ringTrigger = "ledfb-ring"
++	ledsRoot     = "/sys/class/leds"
++	ringTrigger  = "ledfb-ring"
++	leasePath    = "/tmp/led.owner"
++	leaseOwner   = "quasar"
++	leaseTTL     = 1500 * time.Millisecond
++	leaseRefresh = 400 * time.Millisecond
 +)
 +
-+var mu sync.Mutex
++var (
++	mu         sync.Mutex
++	active     bool
++	leased     bool
++	generation uint64
++	hbDone     chan struct{}
++)
 +
-+// Set drives the ring LED directly through sysfs. Writing brightness detaches
-+// the kernel ledfb-ring trigger, so callers must eventually call Release.
++// Set drives the ring LED directly through sysfs and publishes a short lease
++// so Soloist pauses its own visualizer while Quasar Bridge owns the ring.
++// Writing brightness detaches the kernel ledfb-ring trigger, so callers must
++// eventually call Release.
 +func Set(color string) {
-+	var r, g, b byte
-+	switch color {
-+	case "white":
-+		r, g, b = 255, 255, 255
-+	case "blue":
-+		r, g, b = 0, 80, 255
-+	default:
-+		r, g, b = 0, 0, 0
-+	}
++	r, g, b := colorRGB(color)
 +	mu.Lock()
 +	defer mu.Unlock()
++	active = true
++	leased = true
++	writeLease()
++	if hbDone == nil {
++		generation++
++		done := make(chan struct{})
++		hbDone = done
++		go heartbeat(generation, done)
++	}
 +	for _, trigger := range ringFiles("trigger") {
 +		_ = os.WriteFile(trigger, []byte("none"), 0644)
 +	}
 +	writeBrightness(r, g, b)
 +}
 +
-+// Release clears all ring channels and restores the ledfb-ring trigger so maind
-+// can draw to the ring again.
-+func Release() {
-+	mu.Lock()
-+	defer mu.Unlock()
-+	writeBrightness(0, 0, 0)
-+	for _, trigger := range ringFiles("trigger") {
-+		_ = os.WriteFile(trigger, []byte(ringTrigger), 0644)
++func heartbeat(gen uint64, done chan struct{}) {
++	ticker := time.NewTicker(leaseRefresh)
++	defer ticker.Stop()
++	for {
++		select {
++		case <-done:
++			return
++		case <-ticker.C:
++			mu.Lock()
++			if active && leased && gen == generation {
++				writeLease()
++			}
++			mu.Unlock()
++		}
 +	}
 +}
 +
-+// Heal restores the trigger at startup if any ring channel lost it.
++func writeLease() {
++	deadline := time.Now().Add(leaseTTL).UnixMilli()
++	data := []byte(leaseOwner + " " + strconv.FormatInt(deadline, 10) + "\n")
++	tmp := leasePath + ".tmp"
++	if err := os.WriteFile(tmp, data, 0600); err != nil {
++		return
++	}
++	if err := os.Rename(tmp, leasePath); err != nil {
++		_ = os.Remove(tmp)
++	}
++}
++
++func ownsLease() bool {
++	data, err := os.ReadFile(leasePath)
++	if err != nil {
++		return false
++	}
++	fields := strings.Fields(string(data))
++	return len(fields) > 0 && fields[0] == leaseOwner
++}
++
++// Release clears all ring channels and restores the ledfb-ring trigger so maind
++// (and Soloist's own visualizer) can draw to the ring again. Calls made when
++// Quasar Bridge does not hold the ring are no-ops and never clobber Soloist.
++func Release() {
++	mu.Lock()
++	defer mu.Unlock()
++	if !active && !leased {
++		return
++	}
++	active = false
++	if hbDone != nil {
++		close(hbDone)
++		hbDone = nil
++	}
++	generation++
++	if leased {
++		writeBrightness(0, 0, 0)
++		for _, trigger := range ringFiles("trigger") {
++			_ = os.WriteFile(trigger, []byte(ringTrigger), 0644)
++		}
++		if ownsLease() {
++			_ = os.Remove(leasePath)
++		}
++		leased = false
++	}
++}
++
++// Heal restores the trigger at startup if any ring channel lost it. Any lease
++// left by a previous process is stale and removed before healing.
 +func Heal() {
++	mu.Lock()
++	defer mu.Unlock()
++	if active || leased {
++		return
++	}
++	if ownsLease() {
++		_ = os.Remove(leasePath)
++	}
 +	for _, trigger := range ringFiles("trigger") {
 +		data, err := os.ReadFile(trigger)
 +		if err != nil {
 +			continue
 +		}
 +		if strings.Contains(string(data), "[none]") {
-+			Release()
++			writeBrightness(0, 0, 0)
++			for _, t := range ringFiles("trigger") {
++				_ = os.WriteFile(t, []byte(ringTrigger), 0644)
++			}
 +			return
 +		}
++	}
++}
++
++func colorRGB(color string) (r, g, b byte) {
++	switch color {
++	case "white":
++		return 255, 255, 255
++	case "blue":
++		return 0, 80, 255
++	default:
++		return 0, 0, 0
 +	}
 +}
 +
@@ -1218,3 +1309,226 @@ index 69b0b42..f070099 100644
  	}
  	data, err := c.post(ctx, "/chat/completions", request)
  	if err != nil {
+diff --git a/packaging/speaker/backup.sh b/packaging/speaker/backup.sh
+new file mode 100755
+index 0000000..1b698d7
+--- /dev/null
++++ b/packaging/speaker/backup.sh
+@@ -0,0 +1,65 @@
++#!/bin/sh
++# Back up device configs and secrets under /data/opt/backups with 600/700 perms.
++# Run with --if-due from the watchdog for a daily copy; keep the newest N.
++set -eu
++umask 077
++dest=${QUASAR_BACKUP_DIR:-/data/opt/backups}
++keep=${QUASAR_BACKUP_KEEP:-5}
++
++if [ "${1:-}" = "--if-due" ] && [ -f "$dest/.last" ]; then
++    last=$(cat "$dest/.last" 2>/dev/null || echo 0)
++    now=$(date +%s 2>/dev/null || echo 0)
++    case "$last" in ''|*[!0-9]*) last=0 ;; esac
++    if [ "$now" -gt 0 ] && [ "$last" -gt 0 ] && [ $((now - last)) -lt 86400 ]; then
++        exit 0
++    fi
++fi
++
++mkdir -p "$dest"
++chmod 700 "$dest" 2>/dev/null || true
++ts=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo unknown)
++[ -n "$ts" ] || ts=unknown
++target="$dest/$ts"
++n=1
++while [ -e "$target" ]; do
++    target="$dest/$ts-$n"
++    n=$((n + 1))
++done
++mkdir "$target"
++chmod 700 "$target"
++
++copy_file() {
++    src=$1
++    rel=$2
++    [ -f "$src" ] || return 0
++    out="$target/$rel"
++    mkdir -p "$(dirname "$out")"
++    cp -p "$src" "$out" 2>/dev/null || return 0
++    chmod 600 "$out" 2>/dev/null || true
++}
++
++copy_file /data/opt/quasar-bridge/config.json quasar-bridge/config.json
++copy_file /data/opt/quasar-bridge/runtime.env quasar-bridge/runtime.env
++copy_file /data/opt/quasar-bridge/endpoint-backup.json quasar-bridge/endpoint-backup.json
++copy_file /data/opt/soloist/spotify_api.conf soloist/spotify_api.conf
++copy_file /data/opt/soloist/spotify_oauth.conf soloist/spotify_oauth.conf
++copy_file /data/opt/soloist/spotify-network.conf soloist/spotify-network.conf
++copy_file /data/opt/soloist/data/favorites.uri soloist/favorites.uri
++copy_file /etc/asound.conf asound.conf
++copy_file /etc/init.d/S96quasar-bridge S96quasar-bridge
++copy_file /etc/init.d/S99spotify-connect S99spotify-connect
++copy_file /etc/hosts hosts
++copy_file /system/vendor/quasar/quasar.cfg quasar.cfg
++
++chmod 700 "$target/quasar-bridge" "$target/soloist" 2>/dev/null || true
++date +%s > "$dest/.last" 2>/dev/null || true
++chmod 600 "$dest/.last" 2>/dev/null || true
++
++count=0
++for d in $(ls -1dt "$dest"/*/ 2>/dev/null); do
++    count=$((count + 1))
++    if [ "$count" -gt "$keep" ]; then
++        rm -rf "$d"
++    fi
++done
++echo "Backup: $target"
+diff --git a/packaging/speaker/control.sh b/packaging/speaker/control.sh
+index 23e9fe5..ce44fbb 100644
+--- a/packaging/speaker/control.sh
++++ b/packaging/speaker/control.sh
+@@ -8,8 +8,34 @@ pidfile=$state/bridge.pid
+ # BusyBox firmware clears /tmp at boot; a power loss must not leave autostart locked.
+ lock=/tmp/quasar-bridge-service.lock
+ health=http://127.0.0.1:8443/healthz
++watchdog_pidfile=/tmp/quasar-bridge-watchdog.pid
+ fail() { echo "$*" >&2; exit 1; }
+ healthy() { wget -q -T 2 -t 1 -O /dev/null "$health" 2>/dev/null; }
++watchdog_running() {
++ test -s "$watchdog_pidfile" || return 1
++ wpid=$(cat "$watchdog_pidfile")
++ case "$wpid" in ''|*[!0-9]*) return 1 ;; esac
++ test "$wpid" -gt 1 || return 1
++ kill -0 "$wpid" 2>/dev/null || return 1
++ tr '\0' ' ' < "/proc/$wpid/cmdline" 2>/dev/null | grep -q 'watchdog.sh'
++}
++start_watchdog() {
++ [ -x "$package/watchdog.sh" ] || return 0
++ watchdog_running && return 0
++ nohup sh "$package/watchdog.sh" >> "$state/watchdog.log" 2>&1 < /dev/null &
++ echo "$!" > "$watchdog_pidfile"
++}
++stop_watchdog() {
++ if watchdog_running; then
++  kill "$(cat "$watchdog_pidfile")" 2>/dev/null || true
++  i=0
++  while watchdog_running; do
++   i=$((i+1)); test "$i" -lt 10 || break
++   sleep 1
++  done
++ fi
++ rm -f "$watchdog_pidfile"
++}
+ running() {
+  test -s "$pidfile" || return 1
+  pid=$(cat "$pidfile")
+@@ -19,7 +45,11 @@ running() {
+  test "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$package/bin/quasar-bridge" && kill -0 "$pid" 2>/dev/null
+ }
+ start() {
+- if running; then healthy; return; fi
++ if running; then
++  if healthy; then return; fi
++  echo 'Bridge process is unhealthy; restarting.'
++  stop
++ fi
+  if healthy; then fail 'Port 8443 already serves another bridge; stop its old launcher first.'; fi
+  sh "$package/start.sh" -check-config
+  if [ -f "$state/service.log" ] && [ "$(wc -c < "$state/service.log")" -gt 1048576 ]; then
+@@ -30,7 +60,7 @@ start() {
+  i=0
+  while [ "$i" -lt 15 ]; do
+   sleep 1
+-  if running && healthy; then echo 'Bridge started and healthy'; return; fi
++  if running && healthy; then echo 'Bridge started and healthy'; start_watchdog; return; fi
+   kill -0 "$(cat "$pidfile")" 2>/dev/null || break
+   i=$((i+1))
+  done
+@@ -38,6 +68,7 @@ start() {
+  fail "Bridge did not become ready; inspect $state/service.log"
+ }
+ stop() {
++ if [ "${QUASAR_KEEP_WATCHDOG:-0}" != 1 ]; then stop_watchdog; fi
+  if running; then
+   kill "$pid"
+   i=0
+diff --git a/packaging/speaker/install.sh b/packaging/speaker/install.sh
+index a25f484..0c8b251 100644
+--- a/packaging/speaker/install.sh
++++ b/packaging/speaker/install.sh
+@@ -49,7 +49,7 @@ cleanup() {
+ trap cleanup EXIT
+ trap 'exit 1' HUP INT TERM
+ stage=$(mktemp -d "$state/.install.XXXXXX")
+-for name in bin start.sh control.sh install.sh setup.sh uninstall.sh firmware.sh S96quasar-bridge config.device.example.json ARCH VERSION LICENSE NOTICE THIRD_PARTY_NOTICES SOURCE.md docs; do
++for name in bin start.sh control.sh watchdog.sh backup.sh install.sh setup.sh uninstall.sh firmware.sh S96quasar-bridge config.device.example.json ARCH VERSION LICENSE NOTICE THIRD_PARTY_NOTICES SOURCE.md docs; do
+  cp -R "$package/$name" "$stage/$name"
+ done
+ chmod 0755 "$stage/"*.sh "$stage/bin/quasar-bridge"
+diff --git a/packaging/speaker/watchdog.sh b/packaging/speaker/watchdog.sh
+new file mode 100755
+index 0000000..099a310
+--- /dev/null
++++ b/packaging/speaker/watchdog.sh
+@@ -0,0 +1,64 @@
++#!/bin/sh
++# Lightweight supervisor for Quasar Bridge. Started by control.sh start and
++# stopped by control.sh stop so an explicit stop is never undone.
++set -u
++umask 077
++package=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
++state=${QUASAR_DATA_DIR:-/data/opt/quasar-bridge}
++log=$state/watchdog.log
++
++logline() {
++    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date)" "$*" >> "$log"
++}
++
++trim_log() {
++    f=$1
++    max=$2
++    lines=$3
++    [ -f "$f" ] || return 0
++    size=$(wc -c < "$f" 2>/dev/null || echo 0)
++    case "$size" in ''|*[!0-9]*) return 0 ;; esac
++    [ "$size" -gt "$max" ] || return 0
++    tmp="/tmp/$(basename "$f").trim.$$"
++    tail -n "$lines" "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
++    cat "$tmp" > "$f" 2>/dev/null || true
++    rm -f "$tmp"
++}
++
++fail=0
++window_start=$(date +%s 2>/dev/null || echo 0)
++restarts=0
++last_restart=0
++logline "watchdog started pid=$$"
++
++while :; do
++    sleep 15
++    now=$(date +%s 2>/dev/null || echo 0)
++    if sh "$package/control.sh" status >/dev/null 2>&1; then
++        fail=0
++    else
++        fail=$((fail + 1))
++    fi
++    if [ "$fail" -ge 2 ] && [ $((now - last_restart)) -ge 30 ]; then
++        if [ $((now - window_start)) -ge 600 ]; then
++            window_start=$now
++            restarts=0
++        fi
++        if [ "$restarts" -lt 5 ]; then
++            restarts=$((restarts + 1))
++            last_restart=$now
++            logline "bridge unhealthy; starting (attempt $restarts/5)"
++            QUASAR_KEEP_WATCHDOG=1 sh "$package/control.sh" start >> "$log" 2>&1 \
++                || logline "start attempt failed"
++        else
++            last_restart=$now
++            logline "restart limit reached (5 per 10 min); waiting"
++        fi
++        fail=0
++    fi
++    trim_log "$state/service.log" 2097152 2000
++    trim_log "$log" 262144 500
++    if [ -x "$package/backup.sh" ]; then
++        sh "$package/backup.sh" --if-due >> "$log" 2>&1 || true
++    fi
++done

@@ -254,7 +254,7 @@ static void write_sysfs_str(const char *path, const char *str) {
     sys_close(fd);
 }
 
-static void build_led_path(char *dst, unsigned long max, const char *color, int zone_idx) {
+static void build_led_attr_path(char *dst, unsigned long max, const char *color, int zone_idx, const char *attr) {
     unsigned long p = 0;
     const char *pr = g_led_hw.prefix;
     while (*pr && p + 1 < max) dst[p++] = *pr++;
@@ -267,9 +267,62 @@ static void build_led_path(char *dst, unsigned long max, const char *color, int 
     } else {
         if (p + 1 < max) dst[p++] = '0' + zone_idx;
     }
-    const char *suf = "/brightness";
-    while (*suf && p + 1 < max) dst[p++] = *suf++;
+    if (p + 1 < max) dst[p++] = '/';
+    while (*attr && p + 1 < max) dst[p++] = *attr++;
     dst[p] = 0;
+}
+
+static void build_led_path(char *dst, unsigned long max, const char *color, int zone_idx) {
+    build_led_attr_path(dst, max, color, zone_idx, "brightness");
+}
+
+static int64_t led_wall_ms(void) {
+    struct timespec ts;
+    if (sys_clock_gettime(0 /* CLOCK_REALTIME */, &ts) == 0) {
+        return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+    }
+    return 0;
+}
+
+/* Quasar Bridge publishes a short lease in /tmp/led.owner while it paints the
+ * ring (white LLM request, blue web_search). Soloist must not touch sysfs until
+ * the lease expires or is removed; a crashed Bridge therefore releases the ring
+ * automatically after the TTL. */
+static int led_foreign_owner(void) {
+    int fd = sys_open("/tmp/led.owner", 0, 0);
+    if (fd < 0) return 0;
+    char buf[64];
+    long n = sys_read(fd, buf, sizeof(buf) - 1);
+    sys_close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    if (!str_contains(buf, "quasar")) return 0;
+    int64_t deadline = 0;
+    int have = 0;
+    for (long i = 0; i < n; i++) {
+        if (buf[i] >= '0' && buf[i] <= '9') {
+            deadline = deadline * 10 + (buf[i] - '0');
+            have = 1;
+        } else if (have) {
+            break;
+        }
+    }
+    return have && deadline > led_wall_ms();
+}
+
+static int led_trigger_is_none(void) {
+    if (!g_led_hw.detected) return 0;
+    int start = g_led_hw.is_zero_indexed ? 0 : 1;
+    char path[80];
+    build_led_attr_path(path, sizeof(path), "red", start, "trigger");
+    int fd = sys_open(path, 0, 0);
+    if (fd < 0) return 0;
+    char buf[256];
+    long n = sys_read(fd, buf, sizeof(buf) - 1);
+    sys_close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    return str_contains(buf, "[none]");
 }
 
 static void led_probe(void) {
@@ -842,8 +895,39 @@ static int led_fx_render(int64_t now) {
     return 0;
 }
 
+static int64_t g_led_last_heal_ms = 0;
+
+static void led_heal_ring_tick(int64_t now) {
+    if (!g_led_hw.detected) return;
+    if (!(g_led_hw.is_zero_indexed || g_led_hw.is_plum)) return;
+    if (g_led_last_active || g_led_ring_dirty || g_led_fx_type != LED_FX_NONE) return;
+    if (g_led_last_heal_ms != 0 && now >= g_led_last_heal_ms && (now - g_led_last_heal_ms) < 2000) return;
+    g_led_last_heal_ms = now;
+    if (led_foreign_owner()) return;
+    if (led_trigger_is_none()) {
+        /* A crashed writer left the kernel trigger detached while nobody is
+         * drawing here. Clear stale channels and restore ledfb-ring so maind
+         * can render Alice animations again. */
+        led_all_off();
+    }
+}
+
 static void led_visualizer_tick(int64_t now) {
     if (!g_led_hw.detected) return;
+
+    if (led_foreign_owner()) {
+        if (g_led_last_active || g_led_ring_dirty || g_led_rgb_cache_valid || g_audio_shm_ptr) {
+            led_reset_internal_state();
+            g_led_ring_dirty = 0;
+            if (g_led_fx_type != LED_FX_NONE) {
+                g_led_fx_start_ms = 0;
+                g_led_fx_queued_ms = now;
+            }
+        }
+        return;
+    }
+
+    led_heal_ring_tick(now);
 
     // Protect Alice listening/thinking/speaking LED animations from overwrite or zero-clearing
     if (alice_owns_leds(now)) {

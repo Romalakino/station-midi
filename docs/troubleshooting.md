@@ -358,3 +358,26 @@ tail -15 /tmp/soloist-search.log
 ```
 
 Ожидается `HTTP 200` и `spotify:track:...`; при временном 429 helper сам повторит запрос.
+
+## 14. Кольцо осталось белым/тёмным или конфликтует с эквалайзером
+
+**Симптом:** после запроса к LLM кольцо горит белым/синим и не возвращается к эквалайзеру; либо после сбоя `soloist-bridge`/Quasar Bridge кольцо тёмное и Алиса не показывает анимации.
+
+**Причина:** в sysfs кольца пишут три стороны — `maind` через триггер `ledfb-ring`, Quasar Bridge (`ledring`) и Soloist (`led-subsystem.h`). Без арбитража они перекрывают друг друга, а при аварийном завершении триггер может остаться в `[none]`.
+
+**Что сделано:**
+- Quasar Bridge на время показа белого/синего пишет аренду `/tmp/led.owner` (`quasar <unix_ms>`, TTL 1.5 с, heartbeat 400 мс); `Release()` гасит кольцо, возвращает `ledfb-ring` и удаляет аренду. При падении Bridge аренда истекает сама.
+- Soloist проверяет аренду и, пока она активна, не пишет в sysfs; без аренды раз в 2 с проверяет триггер и при `[none]` восстанавливает `ledfb-ring`. `stop.sh` делает то же при остановке.
+- `control.sh start` поднимает `watchdog.sh` (перезапуск упавшего/зависшего Bridge), `stop` его останавливает; логи в `/tmp` и `service.log` подрезаются.
+
+**Проверка:**
+
+```sh
+cat /sys/class/leds/cucumber:red:ring0/trigger   # ожидается [ledfb-ring] в покое
+cat /tmp/led.owner 2>/dev/null || echo 'lease removed'
+ps | grep -E 'quasar-bridge|watchdog.sh' | grep -v grep
+tail -10 /data/opt/quasar-bridge/watchdog.log
+ls -ld /data/opt/backups && ls -l /data/opt/backups | tail -5
+```
+
+Если кольцо зависло в белом при живом Bridge — проверить, не остался ли процесс `-query` или запрос с большим таймаутом; при необходимости `sh /data/opt/quasar-bridge/app/control.sh restart`. Зависший триггер `[none]` без аренды Soloist вернёт сам в течение ~2 с.

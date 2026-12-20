@@ -1,5 +1,6 @@
 #!/bin/sh
 set -e
+umask 077
 
 cd /data/opt/soloist || true
 # Sanitize PATH and library environment so Entware (/opt) or custom LD_LIBRARY_PATH
@@ -13,6 +14,14 @@ if [ ! -L /data/opt/soloist/data/cache/Storage ]; then
     ln -sfn /tmp/soloist_cache/Storage /data/opt/soloist/data/cache/Storage 2>/dev/null || true
 fi
 /data/opt/soloist/stop.sh >/dev/null 2>&1 || true
+
+for _log in /tmp/soloist.log /tmp/soloist-bridge.log /tmp/soloist-search.log /tmp/soloist-network.log; do
+    [ -f "$_log" ] || continue
+    chmod 600 "$_log" 2>/dev/null || true
+    if [ "$(wc -c < "$_log" 2>/dev/null || echo 0)" -gt 262144 ]; then
+        tail -n 500 "$_log" > "$_log.tmp" 2>/dev/null && cat "$_log.tmp" > "$_log" 2>/dev/null && rm -f "$_log.tmp" || true
+    fi
+done
 
 # 0. Enable zram compressed swap (64MB) if available and inactive to prevent OOM
 if [ -e /dev/zram0 ] && [ "$(cat /sys/block/zram0/disksize 2>/dev/null)" = "0" ]; then
@@ -100,7 +109,7 @@ nohup /data/opt/soloist/bin/soloist \
     -D /data/opt/soloist/data \
     -C /tmp/soloist_cache \
     -w 127.0.0.1:9090 \
-    --initial-volume "$INIT_VOL" > /tmp/soloist.log 2>&1 &
+    --initial-volume "$INIT_VOL" >> /tmp/soloist.log 2>&1 &
 
 echo $! > /data/opt/soloist/data/soloist.pid
 echo "Spotify Soloist (arm64) started, PID=$(cat /data/opt/soloist/data/soloist.pid)"
@@ -108,7 +117,7 @@ echo "Spotify Soloist (arm64) started, PID=$(cat /data/opt/soloist/data/soloist.
 sleep 1
 
 if [ -x /data/opt/soloist/bin/soloist-bridge ]; then
-    /sbin/start-stop-daemon -S -b -m -p /data/opt/soloist/data/bridge.pid -a /bin/sh -- -c "exec /data/opt/soloist/bin/soloist-bridge >> /tmp/soloist-bridge.log 2>&1" || /usr/bin/setsid /data/opt/soloist/bin/soloist-bridge > /tmp/soloist-bridge.log 2>&1 < /dev/null &
+    /sbin/start-stop-daemon -S -b -m -p /data/opt/soloist/data/bridge.pid -a /bin/sh -- -c "exec /data/opt/soloist/bin/soloist-bridge >> /tmp/soloist-bridge.log 2>&1" || /usr/bin/setsid /data/opt/soloist/bin/soloist-bridge >> /tmp/soloist-bridge.log 2>&1 < /dev/null &
     echo "Soloist Bridge (Fast Control + Full Search) started, PID=$(cat /data/opt/soloist/data/bridge.pid 2>/dev/null)"
 fi
 
