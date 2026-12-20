@@ -170,7 +170,7 @@ func (c *Client) chatCompletions(ctx context.Context, messages []Message, struct
 	if len(tools) > 0 {
 		request["tools"] = tools
 		request["tool_choice"] = "auto"
-		request["parallel_tool_calls"] = false
+		request["parallel_tool_calls"] = true
 	}
 	data, err := c.post(ctx, "/chat/completions", request)
 	if err != nil {

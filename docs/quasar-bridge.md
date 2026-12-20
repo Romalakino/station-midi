@@ -245,11 +245,16 @@ playback (`e.Playback`), затем правила; если правила не
 - `name`: `parallel`;
 - `transport`: `streamable_http`;
 - `url`: `https://mcp.parallel.ai/mcp`;
-- `allowed_tools`: `web_search`, `web_fetch`;
+- `allowed_tools`: `web_search` (`web_fetch` отключён для экономии токенов);
 - `timeout_ms`: `20000` (таймаут вызова инструмента), `discovery_timeout_ms`:
   `3000` (таймаут `initialize` + `tools/list`), `max_result_chars`: `4000`;
 - `protocol_version`: `2025-06-18` — явная версия MCP, чтобы SDK не делал лишний
-  `server/discover` перед `initialize`.
+  `server/discover` перед `initialize`;
+- `parallel_tool_calls: true` в Chat Completions: модель может запускать несколько
+  `web_search` за один раунд (по промпту — только для сводки новостей/обзора темы
+  за последнее время или крайних случаев, обычно один запрос); чтение MCP-инструментов
+  выполняется конкурентно, после параллельного раунда модели даётся финальный ответ
+  без новых инструментов;
   Короткий `discovery_timeout_ms` не даёт недоступному MCP-серверу задерживать
   каждый ответ LLM на полные 20 с; ошибка discovery логируется как
   `mcp_server ... ready=false error=... elapsed_ms=...`, после неё LLM всё

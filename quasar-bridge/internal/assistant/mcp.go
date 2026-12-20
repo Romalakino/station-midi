@@ -36,6 +36,7 @@ type mcpFunction struct {
 }
 type mcpConnection struct {
 	config    MCPServerConfig
+	sessionMu sync.Mutex
 	session   *mcp.ClientSession
 	cancel    context.CancelFunc
 	functions []mcpFunction
@@ -405,6 +406,11 @@ func (t *mcpRequestTools) AllowedAfterHistory(name string) bool {
 	}
 	return name != "check_quasar_bridge_update" && name != "install_quasar_bridge_update" && name != "read_webpage" && name != "play_sound" && name != "play_music" && !strings.HasPrefix(name, "mcp__")
 }
+func (t *mcpRequestTools) ParallelSafe(name string) bool {
+	tool, ok := t.tools[name]
+	return ok && tool.function.readOnly
+}
+
 func (t *mcpRequestTools) ToolStatus() string {
 	var failures []string
 	for _, c := range t.connections {
@@ -434,22 +440,28 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 	}
 	canonical, _ := json.Marshal(arguments, json.Deterministic(true), jsontext.ReorderRawObjects(true))
 	key := name + "\x00" + string(canonical)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if previous, ok := t.calls[key]; ok && !tool.function.readOnly {
-		return previous.result, previous.err
+	if !tool.function.readOnly {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if previous, ok := t.calls[key]; ok {
+			return previous.result, previous.err
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, tool.connection.config.timeout())
 	defer cancel()
+	tool.connection.sessionMu.Lock()
 	if tool.connection.session == nil {
 		session, sessionCancel, err := openMCPSession(ctx, tool.connection.config)
 		if err != nil {
+			tool.connection.sessionMu.Unlock()
 			return nil, errors.New("MCP connection or initialization failed")
 		}
 		tool.connection.session = session
 		tool.connection.cancel = sessionCancel
 	}
-	result, err := tool.connection.session.CallTool(ctx, &mcp.CallToolParams{Name: tool.function.original, Arguments: jsonv1.RawMessage(args)})
+	session := tool.connection.session
+	tool.connection.sessionMu.Unlock()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool.function.original, Arguments: jsonv1.RawMessage(args)})
 	var value any
 	if err != nil {
 		err = errors.New("MCP tool call failed or timed out; completion is unknown")

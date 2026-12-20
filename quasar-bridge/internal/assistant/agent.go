@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
@@ -164,6 +165,7 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 			}
 		}
 	}
+	parallelUsed := false
 	for round := 0; round <= a.MaxRounds; round++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -178,12 +180,13 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 			}
 			tools = filtered
 		}
-		if round == a.MaxRounds || count >= a.MaxCalls {
+		finalRound := round == a.MaxRounds || count >= a.MaxCalls || parallelUsed
+		if finalRound {
 			tools = nil
 			messages[0].Content += "\nЛимит вызовов инструментов исчерпан. Дай окончательный ответ на основе полученных данных; если данных недостаточно, скажи об этом."
 		}
 		callCtx := ctx
-		if *historyRead || round == a.MaxRounds || count >= a.MaxCalls {
+		if *historyRead || finalRound {
 			callCtx = llm.WithoutHostedTools(callCtx)
 		}
 		msg, err := a.Client.Chat(callCtx, messages, tools)
@@ -207,6 +210,34 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 			seen[call.ID] = true
 		}
 		messages = append(messages, msg)
+		if len(msg.ToolCalls) > 1 {
+			parallelUsed = true
+		}
+		if a.parallelToolCalls(msg.ToolCalls) {
+			type outcome struct {
+				message llm.Message
+				err     error
+			}
+			outcomes := make([]outcome, len(msg.ToolCalls))
+			var wg sync.WaitGroup
+			for i, call := range msg.ToolCalls {
+				wg.Add(1)
+				go func(i int, call llm.ToolCall) {
+					defer wg.Done()
+					result, err := a.execute(ctx, call, historyRead, "model")
+					outcomes[i] = outcome{message: result, err: err}
+				}(i, call)
+			}
+			wg.Wait()
+			for _, result := range outcomes {
+				if result.err != nil {
+					return "", result.err
+				}
+				messages = append(messages, result.message)
+				count++
+			}
+			continue
+		}
 		for _, call := range msg.ToolCalls {
 			if err := ctx.Err(); err != nil {
 				return "", err
@@ -220,6 +251,22 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 		}
 	}
 	return "", errors.New("assistant tool round budget exceeded")
+}
+
+func (a *Agent) parallelToolCalls(calls []llm.ToolCall) bool {
+	if len(calls) < 2 {
+		return false
+	}
+	policy, ok := a.Tools.(interface{ ParallelSafe(string) bool })
+	if !ok {
+		return false
+	}
+	for _, call := range calls {
+		if !policy.ParallelSafe(call.Function.Name) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Agent) execute(ctx context.Context, call llm.ToolCall, historyRead *bool, phase string) (llm.Message, error) {

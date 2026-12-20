@@ -210,7 +210,7 @@ func TestChatParametersPreserveFunctionCycle(t *testing.T) {
 			}
 		}
 		wantTools := []any{map[string]any{"type": "function", "function": map[string]any{"name": "current_time", "description": "Current time", "parameters": map[string]any{"type": "object"}}}}
-		if !reflect.DeepEqual(body["tools"], wantTools) || body["tool_choice"] != "auto" || body["parallel_tool_calls"] != false || body["stream"] != false {
+		if !reflect.DeepEqual(body["tools"], wantTools) || body["tool_choice"] != "auto" || body["parallel_tool_calls"] != true || body["stream"] != false {
 			t.Errorf("function tool settings changed: %v", body)
 		}
 		if calls == 1 {
