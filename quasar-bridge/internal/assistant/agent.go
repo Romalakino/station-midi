@@ -57,6 +57,13 @@ const toolPrompt = configurationPrompt + `Используй доступные 
 // Reject the whole answer: removing tags could turn a failed action into success.
 var toolCallMarkup = regexp.MustCompile(`(?i)<\s*/?\s*(?:tool_calls?\b|function\s*=|parameter\s*=)`)
 
+// Warm prepares expensive external catalogs (MCP tools) in the background.
+func (a *Agent) Warm() {
+	if warms, ok := a.Tools.(interface{ Warm(context.Context) }); ok {
+		go warms.Warm(context.Background())
+	}
+}
+
 func (a *Agent) Complete(ctx context.Context, messages []llm.Message, structured bool) (string, error) {
 	private := false
 	return a.complete(ctx, messages, structured, &private)

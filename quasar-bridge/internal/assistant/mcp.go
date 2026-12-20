@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +59,181 @@ type mcpRequestTools struct {
 	calls       map[string]mcpCachedCall
 }
 
+type mcpCatalogEntry struct {
+	functions []mcpFunction
+	status    MCPStatus
+	elapsedMS int64
+	fetchedAt time.Time
+	retryAt   time.Time
+}
+
+const (
+	mcpCatalogTTL      = 10 * time.Minute
+	mcpFailureCooldown = 60 * time.Second
+)
+
+func mcpConfigKey(cfg MCPServerConfig) string {
+	raw, _ := json.Marshal(cfg, json.Deterministic(true))
+	h := sha256.New()
+	h.Write(raw)
+	for _, env := range []string{cfg.URLEnv, cfg.BearerTokenEnv} {
+		h.Write([]byte{0})
+		h.Write([]byte(os.Getenv(env)))
+	}
+	keys := make([]string, 0, len(cfg.HeadersEnv))
+	for k := range cfg.HeadersEnv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		h.Write([]byte{0})
+		h.Write([]byte(k))
+		h.Write([]byte{0})
+		h.Write([]byte(os.Getenv(cfg.HeadersEnv[k])))
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func catalogEntryFromConnection(c *mcpConnection) mcpCatalogEntry {
+	return mcpCatalogEntry{functions: c.functions, status: c.status, elapsedMS: c.elapsedMS, fetchedAt: time.Now()}
+}
+
+func connectionFromEntry(cfg MCPServerConfig, e mcpCatalogEntry) *mcpConnection {
+	return &mcpConnection{config: cfg, functions: e.functions, status: e.status, elapsedMS: e.elapsedMS}
+}
+
+func (t *Tools) initMCPCacheLocked() {
+	if t.mcpCache == nil {
+		t.mcpCache = map[string]mcpCatalogEntry{}
+	}
+	if t.mcpInflight == nil {
+		t.mcpInflight = map[string]chan struct{}{}
+	}
+}
+
+func (t *Tools) storeMCPCatalog(key string, c *mcpConnection, closeSession bool) {
+	entry := catalogEntryFromConnection(c)
+	entry.status.Tools = len(entry.functions)
+	entry.status.ToolNames = make([]string, 0, len(entry.functions))
+	for _, f := range entry.functions {
+		entry.status.ToolNames = append(entry.status.ToolNames, f.original)
+	}
+	if entry.status.Error != "" {
+		entry.retryAt = time.Now().Add(mcpFailureCooldown)
+	}
+	t.mcpMu.Lock()
+	t.initMCPCacheLocked()
+	t.mcpCache[key] = entry
+	t.mcpMu.Unlock()
+	if closeSession && c.session != nil {
+		c.cancel()
+		_ = c.session.Close()
+	}
+	slog.Info("mcp_server", "name", c.config.Name, "tools", len(entry.functions), "ready", c.status.Error == "", "elapsed_ms", c.elapsedMS, "error", c.status.Error)
+}
+
+func (t *Tools) refreshMCP(key string, cfg MCPServerConfig, ch chan struct{}) {
+	defer func() {
+		t.mcpMu.Lock()
+		delete(t.mcpInflight, key)
+		close(ch)
+		t.mcpMu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.discoveryTimeout()+2*time.Second)
+	defer cancel()
+	c := discoverMCP(ctx, cfg)
+	t.storeMCPCatalog(key, c, true)
+}
+
+func (t *Tools) startRefreshLocked(key string, cfg MCPServerConfig) {
+	if _, busy := t.mcpInflight[key]; busy {
+		return
+	}
+	ch := make(chan struct{})
+	t.mcpInflight[key] = ch
+	go t.refreshMCP(key, cfg, ch)
+}
+
+// WarmMCP refreshes the MCP catalogs in the background so request paths only
+// read cached tool definitions instead of paying initialize + tools/list.
+func (t *Tools) Warm(ctx context.Context) {
+	for _, cfg := range t.Config.MCPServers {
+		if cfg.Disabled {
+			continue
+		}
+		key := mcpConfigKey(cfg)
+		t.mcpMu.Lock()
+		t.initMCPCacheLocked()
+		now := time.Now()
+		if e, ok := t.mcpCache[key]; ok {
+			if e.status.Error == "" && now.Sub(e.fetchedAt) < mcpCatalogTTL || e.status.Error != "" && now.Before(e.retryAt) {
+				t.mcpMu.Unlock()
+				continue
+			}
+			t.startRefreshLocked(key, cfg)
+			t.mcpMu.Unlock()
+			continue
+		}
+		if _, busy := t.mcpInflight[key]; busy {
+			t.mcpMu.Unlock()
+			continue
+		}
+		ch := make(chan struct{})
+		t.mcpInflight[key] = ch
+		t.mcpMu.Unlock()
+		go func(cfg MCPServerConfig, key string, ch chan struct{}) {
+			c := discoverMCP(ctx, cfg)
+			t.storeMCPCatalog(key, c, true)
+			t.mcpMu.Lock()
+			delete(t.mcpInflight, key)
+			close(ch)
+			t.mcpMu.Unlock()
+		}(cfg, key, ch)
+	}
+}
+
+func (t *Tools) requestMCPConnection(ctx context.Context, cfg MCPServerConfig) *mcpConnection {
+	key := mcpConfigKey(cfg)
+	t.mcpMu.Lock()
+	t.initMCPCacheLocked()
+	now := time.Now()
+	if e, ok := t.mcpCache[key]; ok {
+		fresh := e.status.Error == "" && now.Sub(e.fetchedAt) < mcpCatalogTTL || e.status.Error != "" && now.Before(e.retryAt)
+		if !fresh {
+			t.startRefreshLocked(key, cfg)
+		}
+		t.mcpMu.Unlock()
+		return connectionFromEntry(cfg, e)
+	}
+	if ch, ok := t.mcpInflight[key]; ok {
+		t.mcpMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return &mcpConnection{config: cfg, status: MCPStatus{Name: cfg.Name, Transport: cfg.transport(), Error: "MCP discovery canceled"}}
+		}
+		t.mcpMu.Lock()
+		e, ok := t.mcpCache[key]
+		t.mcpMu.Unlock()
+		if ok {
+			return connectionFromEntry(cfg, e)
+		}
+		return &mcpConnection{config: cfg, status: MCPStatus{Name: cfg.Name, Transport: cfg.transport(), Error: "MCP connection or initialization failed"}}
+	}
+	ch := make(chan struct{})
+	t.mcpInflight[key] = ch
+	t.mcpMu.Unlock()
+	c := discoverMCP(ctx, cfg)
+	if c.status.Error == "" || ctx.Err() == nil {
+		t.storeMCPCatalog(key, c, false)
+	}
+	t.mcpMu.Lock()
+	delete(t.mcpInflight, key)
+	close(ch)
+	t.mcpMu.Unlock()
+	return c
+}
+
 var mcpAliasChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
 func mcpAlias(server, name string) string {
@@ -74,14 +251,12 @@ func (t *Tools) ForRequest(ctx context.Context) (Toolset, func()) {
 	}
 	r := &mcpRequestTools{Tools: t, tools: map[string]mcpTool{}, calls: map[string]mcpCachedCall{}, definitions: t.Definitions()}
 	r.connections = make([]*mcpConnection, len(t.Config.MCPServers))
-	var wg sync.WaitGroup
 	for i, cfg := range t.Config.MCPServers {
 		if cfg.Disabled {
 			continue
 		}
-		wg.Go(func() { r.connections[i] = discoverMCP(ctx, cfg) })
+		r.connections[i] = t.requestMCPConnection(ctx, cfg)
 	}
-	wg.Wait()
 	for _, connection := range r.connections {
 		if connection == nil {
 			continue
@@ -106,13 +281,17 @@ func (t *Tools) ForRequest(ctx context.Context) (Toolset, func()) {
 			r.definitions = append(r.definitions, f.definition)
 			r.tools[f.definition.Function.Name] = mcpTool{connection: connection, function: f}
 		}
-		slog.Info("mcp_server", "name", connection.config.Name, "tools", connection.status.Tools, "ready", connection.status.Error == "", "elapsed_ms", connection.elapsedMS, "error", connection.status.Error)
 	}
 	return r, func() {
 		var wg sync.WaitGroup
 		for _, c := range r.connections {
 			if c != nil && c.session != nil {
-				wg.Go(func() { c.cancel(); _ = c.session.Close() })
+				wg.Go(func() {
+					if c.cancel != nil {
+						c.cancel()
+					}
+					_ = c.session.Close()
+				})
 			}
 		}
 		wg.Wait()
@@ -262,6 +441,14 @@ func (t *mcpRequestTools) Call(ctx context.Context, name, args string) (any, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, tool.connection.config.timeout())
 	defer cancel()
+	if tool.connection.session == nil {
+		session, sessionCancel, err := openMCPSession(ctx, tool.connection.config)
+		if err != nil {
+			return nil, errors.New("MCP connection or initialization failed")
+		}
+		tool.connection.session = session
+		tool.connection.cancel = sessionCancel
+	}
 	result, err := tool.connection.session.CallTool(ctx, &mcp.CallToolParams{Name: tool.function.original, Arguments: jsonv1.RawMessage(args)})
 	var value any
 	if err != nil {

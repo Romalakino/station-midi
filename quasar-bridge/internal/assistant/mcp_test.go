@@ -308,7 +308,7 @@ func TestMCPDiscoveryTimeoutDoesNotBlockLLM(t *testing.T) {
 	defer close(release)
 	cfg := DefaultConfig()
 	cfg.Web, cfg.History = false, false
-	cfg.MCPServers = []MCPServerConfig{{Name: "slow", URL: server.URL, TimeoutMS: 20000, DiscoveryTimeoutMS: 150}}
+	cfg.MCPServers = []MCPServerConfig{{Name: "slow", URL: server.URL, TimeoutMS: 20000, DiscoveryTimeoutMS: 150, ProtocolVersion: "2025-06-18"}}
 	var seenSystem string
 	var seenTools []llm.Tool
 	a := Agent{Tools: &Tools{Config: cfg}, MaxCalls: 2, MaxRounds: 2, Client: chatFunc(func(ctx context.Context, messages []llm.Message, tools []llm.Tool) (llm.Message, error) {
@@ -363,5 +363,80 @@ func TestMCPDiscoveryTimeoutDoesNotLimitToolCall(t *testing.T) {
 	raw, _ := json.Marshal(result)
 	if !strings.Contains(string(raw), "done") {
 		t.Fatal("lost slow MCP result", string(raw))
+	}
+}
+
+func TestMCPCatalogCacheSkipsRediscoveryAndLazilyOpensSession(t *testing.T) {
+	var calls atomic.Int64
+	s := fixtureMCP(&calls)
+	var requests atomic.Int64
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	cfg := DefaultConfig()
+	cfg.Web, cfg.Time, cfg.History = false, false, false
+	cfg.MCPServers = []MCPServerConfig{{Name: "cache", URL: server.URL, AllowedTools: []string{"echo"}}}
+	tools := &Tools{Config: cfg}
+	first, closeFirst := tools.ForRequest(t.Context())
+	defs := first.Definitions()
+	closeFirst()
+	if len(defs) != 1 || !strings.HasPrefix(defs[0].Function.Name, "mcp__cache__") {
+		t.Fatalf("discovery failed: %+v", defs)
+	}
+	before := requests.Load()
+	second, closeSecond := tools.ForRequest(t.Context())
+	defer closeSecond()
+	defs2 := second.Definitions()
+	if len(defs2) != 1 || defs2[0].Function.Name != defs[0].Function.Name {
+		t.Fatalf("cached definitions lost: %+v", defs2)
+	}
+	if requests.Load() != before {
+		t.Fatalf("cached ForRequest performed network discovery: %d -> %d", before, requests.Load())
+	}
+	if _, err := second.Call(t.Context(), defs2[0].Function.Name, `{"value":"from-cache"}`); err != nil {
+		t.Fatalf("lazy session call failed: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("tool call count = %d, want 1", calls.Load())
+	}
+}
+
+func TestMCPFailureCooldownAvoidsRepeatedWait(t *testing.T) {
+	var requests atomic.Int64
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	cfg := DefaultConfig()
+	cfg.Web, cfg.History = false, false
+	cfg.MCPServers = []MCPServerConfig{{Name: "down", URL: server.URL, TimeoutMS: 5000, DiscoveryTimeoutMS: 120, ProtocolVersion: "2025-06-18"}}
+	tools := &Tools{Config: cfg}
+	start := time.Now()
+	_, closeFirst := tools.ForRequest(t.Context())
+	closeFirst()
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("first discovery did not honor timeout")
+	}
+	before := requests.Load()
+	start = time.Now()
+	second, closeSecond := tools.ForRequest(t.Context())
+	closeSecond()
+	if time.Since(start) > 100*time.Millisecond {
+		t.Fatal("failure cooldown still waited for discovery")
+	}
+	if requests.Load() != before {
+		t.Fatal("failure cooldown performed new network discovery")
+	}
+	if !strings.Contains(second.(*mcpRequestTools).ToolStatus(), "Недоступны MCP-серверы: down") {
+		t.Fatal("cached failure status lost")
 	}
 }

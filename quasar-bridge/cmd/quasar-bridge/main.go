@@ -306,6 +306,7 @@ func main() {
 		}
 		engine.Music = tools
 		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls, Timezone: cfg.AssistantTools.Timezone, Now: time.Now, DynamicContext: speakerFacts}
+		go tools.Warm(ctx)
 	}
 	if err := engine.SetRouting(cfg.Routing); err != nil {
 		slog.Error("routing rejected", "error", err)

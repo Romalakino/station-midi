@@ -12,7 +12,7 @@
 
 Снаружи:
 
-- **AgentRouter** (`agentrouter.org`) — LLM API, доступный через локальный UA-прокси на хосте `192.168.1.237:18090`.
+- **DeepSeek API** (`api.deepseek.com`) — основной LLM (`deepseek-flash`, V4.1 Flash 1214), идёт напрямую с Миди (исключён из VLESS через `NO_PROXY`); **AgentRouter** (`agentrouter.org`, `:18090`) оставлен как резервный вариант.
 - **Parallel MCP** (`https://mcp.parallel.ai/mcp`) — инструменты `web_search` и `web_fetch` для LLM и для fallback-поиска Spotify; ходит через HTTP-прокси `192.168.1.237:11085`.
 - **Spotify** — Connect-сессия Soloist и (опционально) Web API для поиска треков; при отсутствии ключей Web API поиск делает `spotify-search-helper` на `192.168.1.237:18091`.
 
@@ -83,11 +83,11 @@ QB передаёт исходный запрос/`ContinueRequest` в Янде�
 
 1. `Engine.Fallback` собирает сообщения: системный промпт `llm_system_prompt` + инструкции TTS + история диалога (`dialogue_context`: TTL 600 с, до 8 реплик, до 12000 символов) + текст пользователя. Префиксы-обращения из `llm_strip_prefixes` удаляются только из исходящего запроса.
 2. Вызывается `assistant.Agent` (так как `assistant_tools.enabled=true`). Агент делает запрос к LLM через `internal/llm` в формате `chat_completions`:
-   - URL: `llm_base_url = http://192.168.1.237:18090/v1`;
-   - модель: `deepseek-v4.1-flash`;
+   - URL: `llm_base_url = https://api.deepseek.com/v1`;
+   - модель: `deepseek-flash`;
    - заголовок `Authorization: Bearer $QUASAR_LLM_API_KEY` (ключ берётся из окружения `runtime.env`);
    - параметры: `temperature: 0`, `max_tokens: 4096` (переопределён через `llm_chat_parameters`, иначе код ставит 1024), `llm_chat_parameters: {"reasoning_effort":"minimal","max_tokens":4096}`, `parallel_tool_calls: false`.
-3. Запрос попадает в **agentrouter-ua-proxy** (`services/agentrouter-ua-proxy/agentrouter-ua-proxy.py`), который удаляет hop-by-hop заголовки, принудительно ставит `User-Agent: opencode/2.3.2` и `Host: agentrouter.org`, открывает TLS к `agentrouter.org:443` и возвращает ответ. Это обходит 401 от AgentRouter для нестандартных/пустых User-Agent.
+3. Запрос идёт напрямую на **api.deepseek.com** (TLS с проверкой сертификата); `api.deepseek.com`/`.deepseek.com` исключены из VLESS-прокси через `NO_PROXY`. Резервный путь — `agentrouter-ua-proxy` (`:18090`), подменяющий `User-Agent` для `agentrouter.org`.
 4. **Инструменты:** в `assistant_tools` включён только MCP-сервер `parallel` (`streamable_http`, `https://mcp.parallel.ai/mcp`, `allowed_tools: ["web_search","web_fetch"]`, `timeout_ms: 20000`, `max_result_chars: 4000`). Встроенные `web`, `history`, `time`, `play_sound`, `updates`, `configuration` в конфиге выключены. MCP-сессия создаётся на один ответ, discovery ограничен коротким `discovery_timeout_ms: 3000` (вызов инструмента — `timeout_ms: 20000`), ошибка MCP убирает только его инструменты. HTTP-запросы к MCP идут через `HTTPS_PROXY=http://192.168.1.237:11085`; `NO_PROXY` исключает localhost, LAN и домены Яндекса.
 5. Агент может выполнить до 3 раундов и до 4 вызовов инструментов; одинаковые не-read-only вызовы в рамках одного ответа дедуплицируются. Ответ проходит проверку на служебную разметку (`ValidateAnswer`), Markdown/теги не должны попасть в озвучку.
 6. **TTS:** QB формирует `AliceResponse` с текстом и отправляет в Яндекс `TtsGenerate` (`Lang: ru-RU`, `Format: audio/opus`). Полученный Opus-поток возвращается колонке; при `listen_after_reply: true` после ответа микрофон снова открывается для следующего вопроса (Native выставляет `ShouldListen`). Если ответ содержит только звуковые директивы (например, `play_sound`), озвучка подавляется.
@@ -209,12 +209,12 @@ QB передаёт исходный запрос/`ContinueRequest` в Янде�
 ### 8.1. Quasar Bridge и LLM
 
 - `runtime.env` (на устройстве) задаёт:
-  - `QUASAR_LLM_API_KEY` — ключ AgentRouter (в репозитории плейсхолдер);
+  - `QUASAR_LLM_API_KEY` — ключ DeepSeek API (в репозитории плейсхолдер);
   - `HTTPS_PROXY`/`HTTP_PROXY = http://192.168.1.237:11085` — для исходящих запросов QB (включая MCP);
   - `NO_PROXY` — `127.0.0.1`, `localhost`, `192.168.1.0/24`, `192.168.1.139`, `192.168.1.237`, домены Яндекса и `uniproxy*.alice.yandex.net`, чтобы ASR/TTS и LAN-сервисы шли напрямую.
-- `llm_base_url` указывает на LAN-прокси `http://192.168.1.237:18090/v1`, поэтому запрос к LLM не идёт через внешний прокси (адрес в `NO_PROXY`/LAN).
+- `llm_base_url` указывает на `https://api.deepseek.com/v1`; домен в `NO_PROXY`, поэтому запрос к LLM идёт напрямую, а не через VLESS.
 - MCP-клиент QB использует стандартный `http.Transport` (учитывает `HTTPS_PROXY`) и запрещает cross-origin редиректы; MCP-эндпоинт `mcp.parallel.ai` доступен только через прокси.
-- Если прокси недоступен: MCP discovery падает, инструменты `web_search`/`web_fetch` исчезают, LLM отвечает без веб-поиска; запросы к AgentRouter через `192.168.1.237:18090` при этом могут работать (если хост сам имеет доступ).
+- Если прокси недоступен: MCP discovery падает, инструменты `web_search`/`web_fetch` исчезают, LLM отвечает без веб-поиска; прямые запросы к DeepSeek при этом не зависят от VLESS-прокси.
 
 ### 8.2. Spotify и fallback-поиск
 

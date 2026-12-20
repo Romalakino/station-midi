@@ -183,11 +183,14 @@ playback (`e.Playback`), затем правила; если правила не
 
 ### LLM
 
-- `llm_base_url`: `http://192.168.1.237:18090/v1` — локальный
-  OpenAI-совместимый прокси (сервис `agentrouter-ua-proxy` из
-  `services/agentrouter-ua-proxy` на LAN-хосте `192.168.1.237:18090`,
-  подменяющий User-Agent для AgentRouter).
-- `llm_model`: `deepseek-v4.1-flash`.
+- `llm_base_url`: `https://api.deepseek.com/v1` — официальный DeepSeek API
+  (OpenAI-совместимый Chat Completions). Домены `api.deepseek.com` и
+  `.deepseek.com` добавлены в `NO_PROXY`, поэтому запросы идут напрямую с
+  колонки, а не через VLESS-прокси.
+- `llm_model`: `deepseek-flash` (V4.1 Flash 1214).
+- `llm_chat_parameters`: `{"reasoning_effort":"low","max_tokens":4096}`.
+- Резервный вариант — `agentrouter-ua-proxy` (`:18090`,
+  `http://192.168.1.237:18090/v1`), оставлен как запасной.
 - `llm_api`: `chat_completions`.
 - `llm_reasoning_effort` пуст, но задан `llm_chat_parameters`:
   `{"reasoning_effort": "minimal", "max_tokens": 4096}` — передаётся в теле
@@ -244,11 +247,17 @@ playback (`e.Playback`), затем правила; если правила не
 - `url`: `https://mcp.parallel.ai/mcp`;
 - `allowed_tools`: `web_search`, `web_fetch`;
 - `timeout_ms`: `20000` (таймаут вызова инструмента), `discovery_timeout_ms`:
-  `3000` (таймаут `initialize` + `tools/list`), `max_result_chars`: `4000`.
+  `3000` (таймаут `initialize` + `tools/list`), `max_result_chars`: `4000`;
+- `protocol_version`: `2025-06-18` — явная версия MCP, чтобы SDK не делал лишний
+  `server/discover` перед `initialize`.
   Короткий `discovery_timeout_ms` не даёт недоступному MCP-серверу задерживать
   каждый ответ LLM на полные 20 с; ошибка discovery логируется как
   `mcp_server ... ready=false error=... elapsed_ms=...`, после неё LLM всё
-  равно отвечает без MCP-инструментов (fail-open).
+  равно отвечает без MCP-инструментов (fail-open). Каталог инструментов
+  кэшируется в `Tools` на 10 минут, прогревается при старте Bridge и при
+  получении голосового запроса (`Engine.Prepare`), а после ошибки discovery
+  действует cooldown 60 с; MCP-сессия открывается лениво только при реальном
+  вызове `web_search`/`web_fetch`.
 
 Во время вызова `web_search`/`web_fetch` кольцо светится синим, затем
 возвращается белый; после завершения ответа/отмены — `Release()` с возвратом

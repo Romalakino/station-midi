@@ -24,7 +24,7 @@
   доступный с ноутбука и Миди.
 - Аккаунты и ключи (вводятся локально):
   - ключ Soloist API для Spotify Premium — плейсхолдер `spak_your_api_key_here`;
-  - ключ AgentRouter API — плейсхолдер `sk-your-agentrouter-key`;
+  - ключ DeepSeek API — плейсхолдер `sk-your-deepseek-key`;
   - опционально ключи Spotify Web API (`SPOTIFY_CLIENT_ID`,
     `SPOTIFY_CLIENT_SECRET`) — если их нет, поиск идёт через
     `spotify-search-helper`;
@@ -171,13 +171,13 @@ sh /tmp/install-quasar-bridge.sh root@192.168.1.139 -p 2222
 
 В мастере:
 
-1. Адрес API нейросети: `http://192.168.1.237:18090/v1` (или `chatgpt`, если
+1. Адрес API нейросети: `https://api.deepseek.com/v1` (или `chatgpt`, если
    нужна подписка ChatGPT). Для этого адреса сервисы ноутбука уже должны быть
    запущены (раздел 2), иначе проверка модели не пройдёт.
-2. Ключ API: вставьте реальный ключ AgentRouter (плейсхолдер
-   `sk-your-agentrouter-key` — только пример формата). Ввод скрыт.
+2. Ключ API: вставьте реальный ключ DeepSeek (плейсхолдер
+   `sk-your-deepseek-key` — только пример формата). Ввод скрыт.
 3. Тип API: `1` — Chat Completions.
-4. Модель: выберите из списка (для стенда `deepseek-v4.1-flash`).
+4. Модель: выберите из списка (для стенда `deepseek-flash`).
 5. Home Assistant MCP: Enter, если умный дом не нужен.
 
 После установки программа окажется в `/data/opt/quasar-bridge/app`, настройки —
@@ -371,7 +371,7 @@ ssh -p 2222 root@192.168.1.139 '
 
 Файл `config.json` из `device/data/opt/quasar-bridge/config.json` уже настроен
 под стенд: `listen 127.0.0.1:8443`, `mode hybrid`, LLM
-`http://192.168.1.237:18090/v1` / `deepseek-v4.1-flash` / `chat_completions`,
+`https://api.deepseek.com/v1` / `deepseek-flash` / `chat_completions`,
 MCP `parallel`, правила маршрутизации, `airplay.disabled: false`. Ключей в нём
 нет. `runtime.env` соберите из `device/data/opt/quasar-bridge/runtime.env.example`:
 
@@ -381,7 +381,7 @@ scp -P 2222 device/data/opt/quasar-bridge/runtime.env.example root@192.168.1.139
 ssh -p 2222 root@192.168.1.139 '
   chmod 600 /data/opt/quasar-bridge/config.json /data/opt/quasar-bridge/runtime.env
   # отредактируйте runtime.env:
-  #   QUASAR_LLM_API_KEY="sk-your-agentrouter-key"  -> реальный ключ
+  #   QUASAR_LLM_API_KEY="sk-your-deepseek-key"  -> реальный ключ
   #   QUASAR_HOME_MCP_URL=""                        -> URL ha-mcp или пусто
   #   при необходимости поправьте QUASAR_LLM_BASE_URL/MODEL/API
   #   HTTPS_PROXY/HTTP_PROXY="http://192.168.1.237:11085"

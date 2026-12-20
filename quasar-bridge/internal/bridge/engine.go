@@ -67,6 +67,9 @@ func (e *Engine) Prepare(ctx context.Context) context.Context {
 	if ctx.Err() != nil {
 		return ctx
 	}
+	if w, ok := e.Assistant.(interface{ Warm() }); ok {
+		w.Warm()
+	}
 	ctx, _, _ = e.dialogue().Start(ctx)
 	return ctx
 }

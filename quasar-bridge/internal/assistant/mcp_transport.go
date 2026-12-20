@@ -89,7 +89,11 @@ func openMCPSession(ctx context.Context, c MCPServerConfig) (*mcp.ClientSession,
 		Capabilities:   &mcp.ClientCapabilities{},
 		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
 	})
-	session, err := client.Connect(ctx, transport, nil)
+	var sessionOpts *mcp.ClientSessionOptions
+	if c.ProtocolVersion != "" {
+		sessionOpts = &mcp.ClientSessionOptions{ProtocolVersion: c.ProtocolVersion}
+	}
+	session, err := client.Connect(ctx, transport, sessionOpts)
 	if err != nil {
 		cancel()
 		return nil, func() {}, errors.New("MCP connection or initialization failed")

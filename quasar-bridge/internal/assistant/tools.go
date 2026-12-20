@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"quasarbridge/internal/configvoice"
@@ -31,6 +32,10 @@ type Tools struct {
 	Configuration BridgeConfiguration
 	TTSMarkup     bool
 	Now           func() time.Time
+
+	mcpMu       sync.Mutex
+	mcpCache    map[string]mcpCatalogEntry
+	mcpInflight map[string]chan struct{}
 }
 
 func definition(name, description string, properties map[string]any, required []string) llm.Tool {

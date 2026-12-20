@@ -3,7 +3,7 @@
 Набор конфигурации, патчей и вспомогательных сервисов для **Яндекс Станции Миди (`cucumber`, aarch64)**, превращающий колонку в связку:
 
 - **Quasar Bridge** — перехват голосовых запросов Алисы и маршрутизация между Яндексом и собственной LLM;
-- **LLM через AgentRouter** — OpenAI-совместимый Chat Completions (`deepseek-v4.1-flash`) с веб-поиском и чтением страниц через **Parallel MCP** (`web_search`, `web_fetch`);
+- **LLM через DeepSeek API** — OpenAI-совместимый Chat Completions (`deepseek-flash`, V4.1 Flash 1214) с веб-поиском и чтением страниц через **Parallel MCP** (`web_search`, `web_fetch`);
 - **Soloist Spotify Connect** — воспроизведение Spotify прямо на колонке с голосовым управлением через Алису и подсветкой кольца;
 - **Яндекс Музыка** — штатное воспроизведение колонки с переключением режимов и отдельной подсветкой;
 - **Spotify без Web API ключей** — резервный поиск треков через локальный helper на базе Parallel MCP.
@@ -18,8 +18,8 @@
 - **Fallback-поиск Spotify:** если `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET` не заданы, `search_and_play.sh` обращается к `spotify-search-helper` (`:18091`), который ищет ссылку Spotify через Parallel MCP и возвращает `spotify:` URI.
 - **LLM с инструментами:** системный промпт, контекст диалога (до 8 реплик, TTL 600 с), журнал диалогов, локальный звук ожидания ответа, MCP-сервер `parallel` с `web_search` и `web_fetch`.
 - **Умный дом отключён:** `QUASAR_HOME_MCP_URL` пуст, правило `home_devices` не подключено; маршрут `home` без Home Assistant принудительно уходит в Яндекс.
-- **Обход 401 от AgentRouter:** локальный прокси `agentrouter-ua-proxy` (`:18090`) подменяет `User-Agent` на `opencode/2.3.2` и проксирует запросы к `agentrouter.org`.
-- **Сеть и прокси:** всё на ноутбуке `192.168.1.237` (24/7): `agentrouter-ua-proxy :18090`, `spotify-search-helper :18091`, `station-proxy :11085` (VLESS/sing-box для Parallel MCP); комп `192.168.1.147` не используется. Локальные и яндексовские адреса исключены через `NO_PROXY`.
+- **Резервный AgentRouter-прокси:** локальный `agentrouter-ua-proxy` (`:18090`) оставлен как запасной вариант; основной LLM сейчас идёт напрямую в `api.deepseek.com` (домены исключены из VLESS-прокси через `NO_PROXY`).
+- **Сеть и прокси:** всё на ноутбуке `192.168.1.237` (24/7): `agentrouter-ua-proxy :18090` (резерв), `spotify-search-helper :18091`, `station-proxy :11085` (VLESS/sing-box для Parallel MCP); комп `192.168.1.147` не используется. Локальные, яндексовские адреса и `api.deepseek.com` исключены через `NO_PROXY`.
 - **Приветствия и короткие фразы:** «привет», «свет», «чай» и т.п. идут в LLM (правило `greetings_and_short_asr` удалено: при отправке «привет» в Яндекс облако возвращало звук без речи из-за локального IoT-сценария).
 - **Безопасные обновления и откат:** Quasar Bridge умеет сохранять/восстанавливать endpoint прошивки (`control.sh apply|rollback`), Soloist — отключаться и откатываться к `upstream-original` + патчам.
 
@@ -44,14 +44,14 @@
                  ▼                                   ▼
      ┌──────────────────────┐            ┌────────────────────────┐
      │ Яндекс (uniproxy)    │            │ LLM (chat_completions) │
-     │ ответ и TTS как есть │            │ http://192.168.1.237:  │
-     └──────────────────────┘            │        18090/v1        │
+     │ ответ и TTS как есть │            │ https://api.deepseek.  │
+     └──────────────────────┘            │        .com/v1         │
                                          └───────────┬────────────┘
-                                                     │ UA-прокси
+                                                     │ HTTPS напрямую
                                                      ▼
                                          ┌────────────────────────┐
-                                         │ AgentRouter            │
-                                         │ deepseek-v4.1-flash    │
+                                         │ DeepSeek API           │
+                                         │ deepseek-flash (1214)  │
                                          └───────────┬────────────┘
                                                      │ tool calls
                                                      ▼
@@ -157,7 +157,7 @@ adb shell "chmod +x /etc/init.d/S96quasar-bridge /etc/init.d/S99spotify-connect 
 
 ```sh
 # /data/opt/quasar-bridge/runtime.env — по образцу runtime.env.example
-#   QUASAR_LLM_API_KEY="<ваш ключ AgentRouter>"
+#   QUASAR_LLM_API_KEY="<ваш ключ DeepSeek>"
 #   QUASAR_HOME_MCP_URL=""
 #   HTTPS_PROXY="http://192.168.1.237:11085"
 #   HTTP_PROXY="http://192.168.1.237:11085"
@@ -188,7 +188,7 @@ Endpoint прошивки колонки на `ws://127.0.0.1:8443/uni.ws` пр�
 ## Безопасность
 
 - **В репозитории нет реальных секретов.** Проверено поиском по `sk-`, `spak_`, `Bearer`, `SPOTIFY_CLIENT_SECRET`, `API_KEY`:
-  - `device/data/opt/quasar-bridge/runtime.env.example` — плейсхолдер `QUASAR_LLM_API_KEY="sk-your-agentrouter-key"`;
+  - `device/data/opt/quasar-bridge/runtime.env.example` — плейсхолдер `QUASAR_LLM_API_KEY="sk-your-deepseek-key"`;
   - `device/data/opt/soloist/start.sh` — плейсхолдер `API_KEY="${SPOTIFY_API_KEY:-spak_your_api_key_here}"`;
   - `soloist/config.env.example` — `API_KEY=""`;
   - `soloist/spotify_api.conf.example` — пустые `SPOTIFY_CLIENT_ID=""`, `SPOTIFY_CLIENT_SECRET=""`;
@@ -204,8 +204,8 @@ Endpoint прошивки колонки на `ws://127.0.0.1:8443/uni.ws` пр�
 
 - **Колонка:** Яндекс Станция Миди (`cucumber`), Linux aarch64, root/ADB, BusyBox sh, `curl`, `flock`, `amixer`; для Soloist — Spotify Premium и ключ Soloist API.
 - **Хост сервисов:** Linux с systemd и Python 3 (пути в unit-файлах сейчас указывают на пользователя `vladd` и `/home/vladd/.local/bin`).
-- **LLM:** ключ AgentRouter для `deepseek-v4.1-flash` (OpenAI-совместимый Chat Completions).
-- **Сеть:** доступ хоста к `agentrouter.org:443` и `mcp.parallel.ai:443` (через прокси `192.168.1.237:11085`), доступ колонки к хосту `192.168.1.237:18090` и `:18091`, к Яндексу и Spotify.
+- **LLM:** ключ DeepSeek API для `deepseek-flash` (OpenAI-совместимый Chat Completions, `https://api.deepseek.com/v1`).
+- **Сеть:** доступ хоста к `api.deepseek.com:443`, `agentrouter.org:443` (резерв) и `mcp.parallel.ai:443` (через прокси `192.168.1.237:11085`), доступ колонки к хосту `192.168.1.237:18090` и `:18091`, к Яндексу и Spotify.
 - **Spotify:** для голосового поиска — либо `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET` в `spotify_api.conf`, либо работающий `spotify-search-helper` на `:18091`.
 - **Опционально:** Home Assistant MCP (`QUASAR_HOME_MCP_URL`) — сейчас отключён.
 

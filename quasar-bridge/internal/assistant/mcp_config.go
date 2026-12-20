@@ -29,6 +29,7 @@ type MCPServerConfig struct {
 	AllowPrivateHistory bool              `json:"allow_private_history,omitzero"`
 	TimeoutMS           int               `json:"timeout_ms,omitzero"`
 	DiscoveryTimeoutMS  int               `json:"discovery_timeout_ms,omitzero"`
+	ProtocolVersion     string            `json:"protocol_version,omitempty"`
 	MaxResultChars      int               `json:"max_result_chars,omitzero"`
 }
 

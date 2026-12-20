@@ -19,9 +19,10 @@
 Потоки данных:
 
 1. **Quasar Bridge на Миди → LLM.** В `/data/opt/quasar-bridge/config.json`
-   и `runtime.env` указан `llm_base_url = http://192.168.1.237:18090/v1`.
-   Запрос идёт на ноутбук, `agentrouter-ua-proxy` подменяет `User-Agent` на
-   `opencode/2.3.2` и проксирует запрос на `https://agentrouter.org`.
+   и `runtime.env` указан `llm_base_url = https://api.deepseek.com/v1` (модель
+   `deepseek-flash`, ключ в `runtime.env`). Домен в `NO_PROXY`, поэтому запрос
+   идёт напрямую с Миди. `agentrouter-ua-proxy` (`:18090`) оставлен как резервный
+   прокси к `agentrouter.org` с подменой `User-Agent`.
    `NO_PROXY` в `runtime.env` содержит `192.168.1.0/24` и адреса Миди/ноутбука,
    поэтому запрос к ноутбуку не уходит в VPN-прокси.
 2. **Parallel MCP из Quasar Bridge.** MCP-сервер `parallel`
