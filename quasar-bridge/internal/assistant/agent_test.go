@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"quasarbridge/internal/llm"
 )
@@ -157,5 +159,30 @@ func TestPrivateHistoryBarrierSurvivesNextDialogueTurn(t *testing.T) {
 	_, private, err = a.CompleteDialogue(t.Context(), []llm.Message{{Role: "user", Content: "history"}, {Role: "assistant", Content: "private answer"}, {Role: "user", Content: "открой сайт"}}, private)
 	if err != nil || !private || len(tools.calls) != 1 || tools.calls[0] != "search_history" {
 		t.Fatalf("private data could reach webpage: calls=%v err=%v", tools.calls, err)
+	}
+}
+
+func TestAgentInjectsCurrentDateTimeInTimezone(t *testing.T) {
+	var system string
+	now := time.Date(2026, time.December, 20, 16, 45, 0, 0, time.UTC)
+	a := Agent{
+		SystemPrompt: "Помощник",
+		Timezone:     "Europe/Moscow",
+		Now:          func() time.Time { return now },
+		Tools:        &Tools{Config: DefaultConfig()},
+		MaxRounds:    1,
+		MaxCalls:     1,
+		Client: chatFunc(func(_ context.Context, messages []llm.Message, _ []llm.Tool) (llm.Message, error) {
+			system = messages[0].Content
+			return llm.Message{Content: "ok"}, nil
+		}),
+	}
+	if _, err := a.Complete(t.Context(), []llm.Message{{Role: "user", Content: "Сколько дней до Нового года?"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Сейчас: 20 декабря 2026 года, воскресенье, 19:45", "Europe/Moscow"} {
+		if !strings.Contains(system, want) {
+			t.Fatalf("missing %q in system prompt: %q", want, system)
+		}
 	}
 }
