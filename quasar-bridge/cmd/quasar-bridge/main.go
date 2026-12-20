@@ -301,9 +301,6 @@ func main() {
 			engine.Playback = musicPlayback
 		}
 		tools := &assistant.Tools{Updater: update.New(*path), Configuration: configuration, Config: cfg.AssistantTools, JournalConfig: source, WebReader: reader, Playback: musicPlayback, TTSMarkup: cfg.LLMTTSMarkup}
-		if airPlay != nil {
-			tools.AirPlay = airPlay
-		}
 		engine.Music = tools
 		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls, Timezone: cfg.AssistantTools.Timezone, Now: time.Now, DynamicContext: speakerFacts}
 		go tools.Warm(ctx)

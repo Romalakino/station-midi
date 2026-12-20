@@ -1,5 +1,5 @@
 diff --git a/cmd/quasar-bridge/main.go b/cmd/quasar-bridge/main.go
-index 567e93a..4ba4a7f 100644
+index 567e93a..6f84a08 100644
 --- a/cmd/quasar-bridge/main.go
 +++ b/cmd/quasar-bridge/main.go
 @@ -27,6 +27,7 @@ import (
@@ -18,9 +18,13 @@ index 567e93a..4ba4a7f 100644
  	cfg, err := readConfigForCommand(*path, *listModels || *chatGPTAuth != "")
  	if err != nil {
  		slog.Error("configuration rejected", "error", err)
-@@ -303,7 +305,8 @@ func main() {
- 			tools.AirPlay = airPlay
+@@ -299,11 +301,9 @@ func main() {
+ 			engine.Playback = musicPlayback
  		}
+ 		tools := &assistant.Tools{Updater: update.New(*path), Configuration: configuration, Config: cfg.AssistantTools, JournalConfig: source, WebReader: reader, Playback: musicPlayback, TTSMarkup: cfg.LLMTTSMarkup}
+-		if airPlay != nil {
+-			tools.AirPlay = airPlay
+-		}
  		engine.Music = tools
 -		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls}
 +		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls, Timezone: cfg.AssistantTools.Timezone, Now: time.Now, DynamicContext: speakerFacts}
@@ -28,7 +32,7 @@ index 567e93a..4ba4a7f 100644
  	}
  	if err := engine.SetRouting(cfg.Routing); err != nil {
  		slog.Error("routing rejected", "error", err)
-@@ -527,3 +530,59 @@ func serveBridgeHTTPWithDiagnostics(server *http.Server, cert, key string, clean
+@@ -527,3 +527,59 @@ func serveBridgeHTTPWithDiagnostics(server *http.Server, cert, key string, clean
  	}
  	return server.Serve(listener)
  }
@@ -88,8 +92,24 @@ index 567e93a..4ba4a7f 100644
 +	}
 +	return "Состояние колонки: " + strings.Join(parts, "; ") + "."
 +}
+diff --git a/cmd/quasar-bridge/mcp_process_test.go b/cmd/quasar-bridge/mcp_process_test.go
+index 7c16174..43d5089 100644
+--- a/cmd/quasar-bridge/mcp_process_test.go
++++ b/cmd/quasar-bridge/mcp_process_test.go
+@@ -168,11 +168,6 @@ func mcpProcessTool(t *testing.T, tools []llm.Tool, airPlayDisabled bool) string
+ 	for _, name := range []string{"get_quasar_bridge_routing", "set_quasar_bridge_routing_rule", "control_quasar_bridge_routing_rule", "test_quasar_bridge_routing", "configure_quasar_bridge_routing"} {
+ 		expected[name] = true
+ 	}
+-	if !airPlayDisabled {
+-		for _, name := range []string{"get_airplay_status", "control_airplay", "control_airplay_playback", "set_airplay_volume"} {
+-			expected[name] = true
+-		}
+-	}
+ 	if len(tools) != len(expected)+1 {
+ 		t.Errorf("unexpected tool count with airplay.disabled=%v: %+v", airPlayDisabled, tools)
+ 		return ""
 diff --git a/internal/assistant/agent.go b/internal/assistant/agent.go
-index 8efef0c..8af25d6 100644
+index 8efef0c..bbeefef 100644
 --- a/internal/assistant/agent.go
 +++ b/internal/assistant/agent.go
 @@ -4,12 +4,14 @@ import (
@@ -153,10 +173,29 @@ index 8efef0c..8af25d6 100644
  	if structured {
  		return "", errors.New("assistant tools do not support structured planning")
  	}
-@@ -72,6 +99,22 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
- 	if status, ok := a.Tools.(interface{ ToolStatus() string }); ok {
- 		system += "\n" + status.ToolStatus()
+@@ -65,13 +92,12 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
+ 		a.Tools = tools
  	}
+ 	// Qwen chat templates require exactly one initial system message.
++	// Keep the stable prefix (tool and role instructions) before per-request
++	// dynamic data so DeepSeek prefix caching can reuse it between requests.
+ 	system := a.SystemPrompt
+ 	if strings.TrimSpace(system) == "" {
+ 		system = toolPrompt
+ 	}
+-	if status, ok := a.Tools.(interface{ ToolStatus() string }); ok {
+-		system += "\n" + status.ToolStatus()
+-	}
+ 	conversation := make([]llm.Message, 0, len(messages)+1)
+ 	for _, message := range messages {
+ 		if message.Role == "system" {
+@@ -80,6 +106,25 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
+ 			conversation = append(conversation, message)
+ 		}
+ 	}
++	if status, ok := a.Tools.(interface{ ToolStatus() string }); ok {
++		system += "\n" + status.ToolStatus()
++	}
 +	if tz := strings.TrimSpace(a.Timezone); tz != "" {
 +		loc, err := time.LoadLocation(tz)
 +		if err != nil {
@@ -173,10 +212,10 @@ index 8efef0c..8af25d6 100644
 +			system += "\n" + facts + " Не выдумывай состояние колонки, если оно не указано."
 +		}
 +	}
- 	conversation := make([]llm.Message, 0, len(messages)+1)
- 	for _, message := range messages {
- 		if message.Role == "system" {
-@@ -182,6 +225,10 @@ func (a *Agent) execute(ctx context.Context, call llm.ToolCall, historyRead *boo
+ 	messages = append([]llm.Message{{Role: "system", Content: system}}, conversation...)
+ 	count := 0
+ 	seen := map[string]bool{}
+@@ -182,6 +227,10 @@ func (a *Agent) execute(ctx context.Context, call llm.ToolCall, historyRead *boo
  		return llm.Message{}, err
  	}
  	start := time.Now()
@@ -188,7 +227,7 @@ index 8efef0c..8af25d6 100644
  	var err error
  	if *historyRead && !a.allowedAfterHistory(call.Function.Name) {
 diff --git a/internal/assistant/agent_test.go b/internal/assistant/agent_test.go
-index 1f42fa4..4469974 100644
+index 1f42fa4..be4b9f1 100644
 --- a/internal/assistant/agent_test.go
 +++ b/internal/assistant/agent_test.go
 @@ -6,7 +6,9 @@ import (
@@ -201,7 +240,7 @@ index 1f42fa4..4469974 100644
  
  	"quasarbridge/internal/llm"
  )
-@@ -159,3 +161,50 @@ func TestPrivateHistoryBarrierSurvivesNextDialogueTurn(t *testing.T) {
+@@ -159,3 +161,76 @@ func TestPrivateHistoryBarrierSurvivesNextDialogueTurn(t *testing.T) {
  		t.Fatalf("private data could reach webpage: calls=%v err=%v", tools.calls, err)
  	}
  }
@@ -250,6 +289,32 @@ index 1f42fa4..4469974 100644
 +	}
 +	if !strings.Contains(system, "Состояние колонки: режим музыки: yandex.") || !strings.Contains(system, "Не выдумывай состояние колонки") {
 +		t.Fatalf("missing speaker context: %q", system)
++	}
++}
++
++func TestAgentStablePromptComesBeforeDynamicContext(t *testing.T) {
++	var system string
++	a := Agent{
++		SystemPrompt:   "Стабильный промпт.",
++		Timezone:       "Europe/Moscow",
++		DynamicContext: func() string { return "Состояние колонки: режим музыки: yandex." },
++		Tools:          &Tools{Config: DefaultConfig()},
++		MaxRounds:      1,
++		MaxCalls:       1,
++		Client: chatFunc(func(_ context.Context, messages []llm.Message, _ []llm.Tool) (llm.Message, error) {
++			system = messages[0].Content
++			return llm.Message{Content: "ok"}, nil
++		}),
++	}
++	if _, err := a.Complete(t.Context(), []llm.Message{{Role: "system", Content: "Роль из конфига."}, {Role: "user", Content: "привет"}}, false); err != nil {
++		t.Fatal(err)
++	}
++	stable := strings.Index(system, "Стабильный промпт.")
++	role := strings.Index(system, "Роль из конфига.")
++	date := strings.Index(system, "Сейчас:")
++	facts := strings.Index(system, "Состояние колонки:")
++	if stable < 0 || role < 0 || date < 0 || facts < 0 || !(stable < role && role < date && date < facts) {
++		t.Fatalf("wrong prompt order: %q", system)
 +	}
 +}
 diff --git a/internal/assistant/mcp.go b/internal/assistant/mcp.go

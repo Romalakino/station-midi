@@ -208,3 +208,29 @@ func TestAgentInjectsDynamicSpeakerContext(t *testing.T) {
 		t.Fatalf("missing speaker context: %q", system)
 	}
 }
+
+func TestAgentStablePromptComesBeforeDynamicContext(t *testing.T) {
+	var system string
+	a := Agent{
+		SystemPrompt:   "Стабильный промпт.",
+		Timezone:       "Europe/Moscow",
+		DynamicContext: func() string { return "Состояние колонки: режим музыки: yandex." },
+		Tools:          &Tools{Config: DefaultConfig()},
+		MaxRounds:      1,
+		MaxCalls:       1,
+		Client: chatFunc(func(_ context.Context, messages []llm.Message, _ []llm.Tool) (llm.Message, error) {
+			system = messages[0].Content
+			return llm.Message{Content: "ok"}, nil
+		}),
+	}
+	if _, err := a.Complete(t.Context(), []llm.Message{{Role: "system", Content: "Роль из конфига."}, {Role: "user", Content: "привет"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	stable := strings.Index(system, "Стабильный промпт.")
+	role := strings.Index(system, "Роль из конфига.")
+	date := strings.Index(system, "Сейчас:")
+	facts := strings.Index(system, "Состояние колонки:")
+	if stable < 0 || role < 0 || date < 0 || facts < 0 || !(stable < role && role < date && date < facts) {
+		t.Fatalf("wrong prompt order: %q", system)
+	}
+}

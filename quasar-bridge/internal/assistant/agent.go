@@ -92,9 +92,19 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 		a.Tools = tools
 	}
 	// Qwen chat templates require exactly one initial system message.
+	// Keep the stable prefix (tool and role instructions) before per-request
+	// dynamic data so DeepSeek prefix caching can reuse it between requests.
 	system := a.SystemPrompt
 	if strings.TrimSpace(system) == "" {
 		system = toolPrompt
+	}
+	conversation := make([]llm.Message, 0, len(messages)+1)
+	for _, message := range messages {
+		if message.Role == "system" {
+			system += "\n" + message.Content
+		} else {
+			conversation = append(conversation, message)
+		}
 	}
 	if status, ok := a.Tools.(interface{ ToolStatus() string }); ok {
 		system += "\n" + status.ToolStatus()
@@ -113,14 +123,6 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 	if a.DynamicContext != nil {
 		if facts := strings.TrimSpace(a.DynamicContext()); facts != "" {
 			system += "\n" + facts + " Не выдумывай состояние колонки, если оно не указано."
-		}
-	}
-	conversation := make([]llm.Message, 0, len(messages)+1)
-	for _, message := range messages {
-		if message.Role == "system" {
-			system += "\n" + message.Content
-		} else {
-			conversation = append(conversation, message)
 		}
 	}
 	messages = append([]llm.Message{{Role: "system", Content: system}}, conversation...)
