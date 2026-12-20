@@ -801,6 +801,173 @@ static int has_enqueue_query(const char *lower, char *query_out, unsigned long m
     return 0;
 }
 
+/* ---- Sleep timer and seek voice helpers ---- */
+
+static const char *const voice_num_words[] = {
+    "одну", "один", "одна", "два", "две", "три",
+    "четыре", "пять", "шесть", "семь", "восемь",
+    "девять", "десять", "одиннадцать", "двенадцать",
+    "пятнадцать", "двадцать", "тридцать", "сорок",
+    "пятьдесят", "шестьдесят", "девяносто"
+};
+static const int voice_num_values[] = {
+    1, 1, 1, 2, 2, 3,
+    4, 5, 6, 7, 8,
+    9, 10, 11, 12,
+    15, 20, 30, 40,
+    50, 60, 90
+};
+
+static int voice_number_word(const char *w, unsigned long len) {
+    for (unsigned long i = 0; i < sizeof(voice_num_words) / sizeof(voice_num_words[0]); i++) {
+        unsigned long wl = str_len(voice_num_words[i]);
+        if (wl == len && mem_equal(w, voice_num_words[i], len)) return voice_num_values[i];
+    }
+    return 0;
+}
+
+static int parse_voice_number(const char *p, int64_t *value, const char **rest) {
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p >= '0' && *p <= '9') {
+        int64_t v = 0;
+        while (*p >= '0' && *p <= '9') {
+            v = v * 10 + (*p - '0');
+            p++;
+            if (v > 100000) return 0;
+        }
+        *value = v;
+        *rest = p;
+        return 1;
+    }
+    int64_t total = 0;
+    int got = 0;
+    const char *q = p;
+    for (int k = 0; k < 2; k++) {
+        const char *w = q;
+        while (*q && *q != ' ' && *q != '\t') q++;
+        unsigned long wl = (unsigned long)(q - w);
+        if (wl == 0) break;
+        int val = voice_number_word(w, wl);
+        if (val <= 0) break;
+        total += val;
+        got = 1;
+        if (val < 20) break;
+    }
+    if (!got) return 0;
+    *value = total;
+    *rest = q;
+    return 1;
+}
+
+static int parse_voice_duration(const char *p, int64_t *out_ms) {
+    while (*p == ' ' || *p == '\t') p++;
+    if (mem_equal(p, "полчаса", 7) || mem_equal(p, "пол часа", 8)) { *out_ms = 30 * 60 * 1000; return 1; }
+    if (mem_equal(p, "полминуты", 9) || mem_equal(p, "пол минуты", 10)) { *out_ms = 30 * 1000; return 1; }
+    int64_t value = 0;
+    const char *rest = p;
+    int have_num = parse_voice_number(p, &value, &rest);
+    while (*rest == ' ' || *rest == '\t') rest++;
+    if (!have_num && mem_equal(p, "минуту", 6)) { *out_ms = 60 * 1000; return 1; }
+    int64_t mult = 0;
+    if (str_has_word_prefix(rest, "секунд") || str_has_word_prefix(rest, "сек")) mult = 1000;
+    else if (str_has_word_prefix(rest, "минут") || str_has_word_prefix(rest, "мин")) mult = 60 * 1000;
+    else if (str_has_word_prefix(rest, "час")) mult = 60 * 60 * 1000;
+    if (!mult) return 0;
+    if (!have_num) value = 1;
+    if (value <= 0) return 0;
+    if (value > 720) value = 720;
+    *out_ms = value * mult;
+    return 1;
+}
+
+static const char *voice_skip_ws(const char *p) {
+    while (p && (*p == ' ' || *p == '\t')) p++;
+    return p;
+}
+
+/* Returns 0 = no seek, 1 = relative (out_ms signed), 2 = absolute ms, 3 = middle. */
+static int parse_voice_seek_request(const char *lower, int *kind, int64_t *out_ms) {
+    if (!lower) return 0;
+    char norm[256];
+    str_copy(norm, skip_voice_fillers(lower), sizeof(norm));
+    trim_trailing_voice_punct(norm);
+    const char *p = norm;
+    const char *rest = 0;
+    if (after_voice_word(p, "перемотай")) rest = after_voice_word(p, "перемотай");
+    else if (after_voice_word(p, "промотай")) rest = after_voice_word(p, "промотай");
+    else if (after_voice_word(p, "мотай")) rest = after_voice_word(p, "мотай");
+    else if (after_voice_word(p, "начни с")) rest = after_voice_word(p, "начни с");
+    else if (after_voice_word(p, "начни от")) rest = after_voice_word(p, "начни от");
+    else return 0;
+    if (!rest) return 0;
+    rest = voice_skip_ws(rest);
+    if (str_contains(rest, "середину")) { *kind = 3; *out_ms = 0; return 1; }
+    const char *candidate = rest;
+    if (after_voice_word(rest, "на")) candidate = voice_skip_ws(after_voice_word(rest, "на"));
+    if (*candidate >= '0' && *candidate <= '9') {
+        const char *q = candidate;
+        int64_t a = 0;
+        int digits = 0;
+        while (*q >= '0' && *q <= '9') { a = a * 10 + (*q - '0'); q++; digits++; }
+        if (*q == ':' && digits > 0) {
+            q++;
+            int64_t b = 0;
+            int bd = 0;
+            while (*q >= '0' && *q <= '9') { b = b * 10 + (*q - '0'); q++; bd++; }
+            if (bd == 2 || bd == 1) { *kind = 2; *out_ms = (a * 60 + b) * 1000; return 1; }
+        }
+    }
+    const char *dir = 0;
+    int sign = 0;
+    if (after_voice_word(rest, "вперёд")) { dir = after_voice_word(rest, "вперёд"); sign = 1; }
+    else if (after_voice_word(rest, "вперед")) { dir = after_voice_word(rest, "вперед"); sign = 1; }
+    else if (after_voice_word(rest, "назад")) { dir = after_voice_word(rest, "назад"); sign = -1; }
+    else if (after_voice_word(rest, "обратно")) { dir = after_voice_word(rest, "обратно"); sign = -1; }
+    else if (after_voice_word(rest, "на")) { dir = after_voice_word(rest, "на"); sign = 1; }
+    if (!sign) return 0;
+    dir = voice_skip_ws(dir);
+    if (after_voice_word(dir, "на")) dir = voice_skip_ws(after_voice_word(dir, "на"));
+    int64_t ms = 10000;
+    if (!parse_voice_duration(dir, &ms)) ms = 10000;
+    *kind = 1;
+    *out_ms = sign * ms;
+    return 1;
+}
+
+/* Returns 0 = no timer request, 1 = set (out_ms positive), 2 = cancel. */
+static int parse_sleep_timer_request(const char *lower, int64_t *out_ms) {
+    if (!lower) return 0;
+    char norm[256];
+    str_copy(norm, skip_voice_fillers(lower), sizeof(norm));
+    trim_trailing_voice_punct(norm);
+    const char *p = norm;
+    int has_sleep = str_contains(p, "таймер сна") || str_contains(p, "сон") || str_contains(p, "спать");
+    int has_music_cut = (str_contains(p, "музык") && str_contains(p, "через")) ||
+                        (str_contains(p, "спотифай") && str_contains(p, "через")) ||
+                        ((str_has_word_prefix(p, "выключи") || str_has_word_prefix(p, "останови") ||
+                          str_has_word_prefix(p, "отключи") || str_has_word_prefix(p, "стоп")) && str_contains(p, "через"));
+    if (!has_sleep && !has_music_cut) return 0;
+    int cancel_verb = str_has_word_prefix(p, "отмени") || str_has_word_prefix(p, "отменить") ||
+                      str_has_word_prefix(p, "убери") || str_has_word_prefix(p, "убрать") ||
+                      str_has_word_prefix(p, "выключи") || str_has_word_prefix(p, "отключи");
+    if (cancel_verb && !str_contains(p, "через") && !str_contains(p, " на ") && has_sleep) {
+        *out_ms = 0;
+        return 2;
+    }
+    const char *q = p;
+    while (*q) {
+        if (q == p || q[-1] == ' ') {
+            int64_t ms = 0;
+            if (parse_voice_duration(q, &ms)) {
+                *out_ms = ms;
+                return 1;
+            }
+        }
+        q++;
+    }
+    return 0;
+}
+
 /* Matches whole-utterance restart commands without hijacking track titles
  * ("включи песню Сначала") or non-playback phrases ("сначала включи свет"). */
 static int is_restart_track_request(const char *lower) {

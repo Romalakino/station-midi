@@ -80,6 +80,12 @@ func (t *Tools) Definitions() []llm.Tool {
 			tools = append(tools, musicDefinition())
 		}
 	}
+	if t.Config.Memory {
+		tools = append(tools,
+			definition("remember", "Сохранить короткую заметку или факт о пользователе (например, любимый жанр, пункт списка покупок). text — до 240 символов. Вызывать только по явной просьбе запомнить.", map[string]any{"text": map[string]string{"type": "string"}}, []string{"text"}),
+			definition("forget", "Удалить сохранённую заметку с точно таким же текстом. Вызывать только по явной просьбе пользователя забыть.", map[string]any{"text": map[string]string{"type": "string"}}, []string{"text"}),
+			definition("list_memories", "Показать все сохранённые заметки и факты пользователя.", map[string]any{}, []string{}))
+	}
 	return tools
 }
 func (t *Tools) Call(ctx context.Context, name, args string) (any, error) {
@@ -111,6 +117,8 @@ func (t *Tools) Call(ctx context.Context, name, args string) (any, error) {
 		return t.playMusic(ctx, args)
 	case name == "play_sound" && t.Config.PlaySound:
 		return playSound(ctx, args)
+	case (name == "remember" || name == "forget" || name == "list_memories") && t.Config.Memory:
+		return t.callMemory(name, args)
 	case name == "read_webpage" && t.Config.Web:
 		var p struct {
 			URL string `json:"url"`

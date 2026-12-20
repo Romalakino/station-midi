@@ -275,9 +275,10 @@ func (a *Agent) execute(ctx context.Context, call llm.ToolCall, historyRead *boo
 		return llm.Message{}, err
 	}
 	start := time.Now()
+	// Keep the blue ring for the rest of the tool loop: returning to white
+	// happens only when the final answer starts (complete's Release).
 	if strings.Contains(call.Function.Name, "web_search") || strings.Contains(call.Function.Name, "web_fetch") {
 		ledring.Set("blue")
-		defer ledring.Set("white")
 	}
 	var result any
 	var err error

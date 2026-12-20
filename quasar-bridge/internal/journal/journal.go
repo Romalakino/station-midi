@@ -2,6 +2,7 @@
 package journal
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -178,6 +179,143 @@ func (w *Writer) Record(e Event) {
 		w.noteFailure()
 	}
 }
+
+// DeleteAll removes the conversation log and all of its backups. The writer
+// stays configured and reopens a fresh file on the next event.
+func (w *Writer) DeleteAll() (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	removed := 0
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
+	}
+	w.size = 0
+	path := w.config.Path
+	if path == "" {
+		return 0, nil
+	}
+	count, err := removeLog(path)
+	removed += count
+	if err != nil {
+		return removed, err
+	}
+	for i := 1; i <= 20; i++ {
+		count, err := removeLog(fmt.Sprintf("%s.%d", path, i))
+		removed += count
+		if err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
+}
+
+// DeleteToday removes events whose local date in loc equals today's date.
+// Backups rotated on the same day are filtered too.
+func (w *Writer) DeleteToday(now time.Time, loc *time.Location) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if loc == nil {
+		loc = time.UTC
+	}
+	year, month, day := now.In(loc).Date()
+	path := w.config.Path
+	if path == "" {
+		return 0, nil
+	}
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
+	}
+	removed := 0
+	files := []string{path}
+	for i := 1; i <= 20; i++ {
+		files = append(files, fmt.Sprintf("%s.%d", path, i))
+	}
+	for index, name := range files {
+		count, err := filterLog(name, func(t time.Time) bool {
+			y, m, d := t.In(loc).Date()
+			return y == year && m == month && d == day
+		})
+		removed += count
+		if err != nil {
+			return removed, err
+		}
+		if index == 0 {
+			if info, statErr := os.Lstat(path); statErr == nil && info.Mode().IsRegular() {
+				w.file, w.size, _ = openLog(path)
+			}
+		}
+	}
+	return removed, nil
+}
+
+func removeLog(path string) (int, error) {
+	count := 0
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		count = 1
+		if err := os.Remove(path); err != nil {
+			return 0, errors.New("cannot remove conversation log")
+		}
+	}
+	return count, nil
+}
+
+func filterLog(path string, drop func(time.Time) bool) (int, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0, nil
+	}
+	if !info.Mode().IsRegular() {
+		return 0, errors.New("conversation log must be a regular file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, errors.New("cannot read conversation log")
+	}
+	removed := 0
+	kept := make([]byte, 0, len(data))
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var event struct {
+			Time time.Time `json:"time"`
+		}
+		if json.Unmarshal(line, &event) == nil && !event.Time.IsZero() && drop(event.Time) {
+			removed++
+			continue
+		}
+		kept = append(kept, line...)
+		kept = append(kept, '\n')
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".journal-*")
+	if err != nil {
+		return 0, errors.New("cannot rewrite conversation log")
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err = tmp.Chmod(0600); err == nil {
+		_, err = tmp.Write(kept)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return 0, errors.New("cannot rewrite conversation log")
+	}
+	if err := os.Rename(name, path); err != nil {
+		return 0, errors.New("cannot rewrite conversation log")
+	}
+	return removed, nil
+}
+
 func (w *Writer) noteFailure() {
 	if w.failures.Add(1) == 1 {
 		slog.Warn("conversation_log_write_failed")

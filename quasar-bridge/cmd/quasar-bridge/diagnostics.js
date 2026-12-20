@@ -846,3 +846,38 @@ if (location.hash !== "#settings") loadConfig();
 navigate();
 window.setInterval(() => { if (!document.hidden) loadStatus(); }, 5000);
 window.setInterval(loadLogs, 1500);
+
+function renderSpeaker(data) {
+  const box = byId("speaker-controls");
+  const available = data?.available !== false;
+  const st = data?.state || {};
+  const names = { spotify: "Spotify", yandex: "Яндекс Музыка", remote: "Пульт" };
+  const playNames = { playing: "играет", paused: "на паузе", buffering: "буферизация", stopped: "остановлено", yandex: "Яндекс Музыка" };
+  let text = "Нет данных Soloist";
+  if (available && st.playback) {
+    text = (names[st.mode] || st.mode || "Режим") + " · " + (playNames[st.playback] || st.playback) + (typeof st.volume === "number" && st.volume > 0 ? " · громкость " + st.volume + "%" : "");
+    if (st.track) text = st.track + (st.artist ? " — " + st.artist : "") + " · " + text;
+  }
+  byId("speaker-state").textContent = text;
+  const mutable = data?.mutable !== false;
+  if (box) box.querySelectorAll("button").forEach(button => { button.disabled = !mutable || !available; });
+  const history = Array.isArray(data?.history) ? data.history.slice(0, 5) : [];
+  const list = byId("speaker-history");
+  if (list) list.replaceChildren(...history.map(item => element("li", "", item.track + (item.artist ? " — " + item.artist : ""))));
+}
+async function loadSpeaker() {
+  try { renderSpeaker(await request("api/speaker", {}, 5000)); } catch (_) { /* the panel stays usable without Soloist */ }
+}
+async function speakerAction(action) {
+  if (state.speakerBusy) return;
+  state.speakerBusy = true;
+  try {
+    const data = await post("api/speaker/action", { action });
+    renderSpeaker(data);
+    message("speaker-message", data.message || "");
+  } catch (error) { message("speaker-message", error.message, true); }
+  finally { state.speakerBusy = false; }
+}
+document.querySelectorAll("[data-speaker]").forEach(button => button.addEventListener("click", () => speakerAction(button.dataset.speaker)));
+window.setInterval(() => { if (!document.hidden) loadSpeaker(); }, 5000);
+loadSpeaker();

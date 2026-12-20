@@ -329,6 +329,7 @@ static int playback_speed = 0;
 static int64_t stuck_since_ms = 0;
 static int64_t last_auto_next_time = 0;
 static int64_t last_cache_clean_ms = 0;
+static int64_t g_sleep_due_ms = 0;
 
 #include "text-json.h"
 #include "quasar-ipc.h"
@@ -403,6 +404,112 @@ static const char *get_led_req_path(void) {
 static const char *get_tts_req_path(void) {
     if (g_tts_req_path[0]) return g_tts_req_path;
     return is_yam_mode ? "./data/requests/tts" : "/data/opt/soloist/data/requests/tts";
+}
+
+/* ---- Structured playback state for Quasar Bridge (state.json + history.json) ---- */
+static void join_path(char *dst, unsigned long max, const char *a, const char *b);
+static char g_published_state[2048];
+static char g_history_last_uri[144];
+static char g_history_uris[10][144];
+static char g_history_tracks[10][128];
+static char g_history_artists[10][128];
+static int g_history_count = 0;
+
+static void json_append_raw(char *dst, unsigned long max, unsigned long *pos, const char *s) {
+    while (s && *s && *pos + 1 < max) dst[(*pos)++] = *s++;
+    dst[*pos] = 0;
+}
+
+static void json_append_str(char *dst, unsigned long max, unsigned long *pos, const char *s) {
+    if (*pos + 2 < max) dst[(*pos)++] = '"';
+    while (s && *s && *pos + 7 < max) {
+        unsigned char c = (unsigned char)*s++;
+        if (c == '"' || c == '\\') { dst[(*pos)++] = '\\'; dst[(*pos)++] = (char)c; }
+        else if (c == '\n') { dst[(*pos)++] = '\\'; dst[(*pos)++] = 'n'; }
+        else if (c == '\r') { dst[(*pos)++] = '\\'; dst[(*pos)++] = 'r'; }
+        else if (c == '\t') { dst[(*pos)++] = '\\'; dst[(*pos)++] = 't'; }
+        else if (c < 0x20) { continue; }
+        else dst[(*pos)++] = (char)c;
+    }
+    if (*pos + 1 < max) dst[(*pos)++] = '"';
+    dst[*pos] = 0;
+}
+
+static void write_atomic_state(const char *name, const char *data, unsigned long len) {
+    char tmp_name[64], tmp[380], path[380];
+    str_copy(tmp_name, name, sizeof(tmp_name));
+    str_copy(tmp_name + str_len(tmp_name), ".tmp", 8);
+    join_path(tmp, sizeof(tmp), get_requests_dir(), tmp_name);
+    join_path(path, sizeof(path), get_requests_dir(), name);
+    int fd = sys_open(tmp, 577 /* O_WRONLY|O_CREAT|O_TRUNC */, 0600);
+    if (fd < 0) return;
+    long written = sys_write(fd, data, len);
+    sys_close(fd);
+    if (written == (long)len) sys_rename(tmp, path);
+    else sys_unlink(tmp);
+}
+
+static void publish_soloist_history(void) {
+    static char buf[2048];
+    unsigned long pos = 0;
+    json_append_raw(buf, sizeof(buf), &pos, "[");
+    for (int i = 0; i < g_history_count; i++) {
+        if (i > 0) json_append_raw(buf, sizeof(buf), &pos, ",");
+        json_append_raw(buf, sizeof(buf), &pos, "{\"track\":");
+        json_append_str(buf, sizeof(buf), &pos, g_history_tracks[i]);
+        json_append_raw(buf, sizeof(buf), &pos, ",\"artist\":");
+        json_append_str(buf, sizeof(buf), &pos, g_history_artists[i]);
+        json_append_raw(buf, sizeof(buf), &pos, ",\"uri\":");
+        json_append_str(buf, sizeof(buf), &pos, g_history_uris[i]);
+        json_append_raw(buf, sizeof(buf), &pos, "}");
+    }
+    json_append_raw(buf, sizeof(buf), &pos, "]\n");
+    sys_mkdir(get_requests_dir(), 0700);
+    write_atomic_state("history.json", buf, pos);
+}
+
+static void publish_soloist_state(void) {
+    static char buf[2048];
+    unsigned long pos = 0;
+    const char *mode = voice_mode == VOICE_MODE_YANDEX ? "yandex" : (voice_mode == VOICE_MODE_REMOTE ? "remote" : "spotify");
+    const char *play = playback_status == 1 ? "playing" : playback_status == 2 ? "paused" : playback_status == 3 ? "buffering" : playback_status == 0 ? "stopped" : "unknown";
+    json_append_raw(buf, sizeof(buf), &pos, "{\"mode\":");
+    json_append_str(buf, sizeof(buf), &pos, mode);
+    json_append_raw(buf, sizeof(buf), &pos, ",\"playback\":");
+    json_append_str(buf, sizeof(buf), &pos, play);
+    json_append_raw(buf, sizeof(buf), &pos, ",\"track\":");
+    json_append_str(buf, sizeof(buf), &pos, playback_status == 0 ? "" : current_track_name);
+    json_append_raw(buf, sizeof(buf), &pos, ",\"artist\":");
+    json_append_str(buf, sizeof(buf), &pos, playback_status == 0 ? "" : current_artist_name);
+    json_append_raw(buf, sizeof(buf), &pos, ",\"uri\":");
+    json_append_str(buf, sizeof(buf), &pos, playback_status == 0 ? "" : current_track_uri);
+    json_append_raw(buf, sizeof(buf), &pos, ",\"volume\":");
+    int vol = current_soloist_vol >= 0 ? current_soloist_vol : 0;
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+    char digits[12];
+    unsigned long dl = format_uint_ascii(digits, vol);
+    digits[dl] = 0;
+    json_append_raw(buf, sizeof(buf), &pos, digits);
+    json_append_raw(buf, sizeof(buf), &pos, "}\n");
+    if (str_equal(buf, g_published_state)) return;
+    sys_mkdir(get_requests_dir(), 0700);
+    write_atomic_state("state.json", buf, pos);
+    str_copy(g_published_state, buf, sizeof(g_published_state));
+    if (str_equal(play, "playing") && current_track_uri[0] != 0 &&
+        !str_equal(current_track_uri, g_history_last_uri)) {
+        if (g_history_count < 10) g_history_count++;
+        for (int i = g_history_count - 1; i > 0; i--) {
+            str_copy(g_history_tracks[i], g_history_tracks[i - 1], sizeof(g_history_tracks[i]));
+            str_copy(g_history_artists[i], g_history_artists[i - 1], sizeof(g_history_artists[i]));
+            str_copy(g_history_uris[i], g_history_uris[i - 1], sizeof(g_history_uris[i]));
+        }
+        str_copy(g_history_tracks[0], current_track_name, sizeof(g_history_tracks[0]));
+        str_copy(g_history_artists[0], current_artist_name, sizeof(g_history_artists[0]));
+        str_copy(g_history_uris[0], current_track_uri, sizeof(g_history_uris[0]));
+        str_copy(g_history_last_uri, current_track_uri, sizeof(g_history_last_uri));
+        publish_soloist_history();
+    }
 }
 
 static uint64_t track_observation_revision;
@@ -567,6 +674,10 @@ static void heal_audio_for_spotify(void) {
 #define LED_FX_PREV   3
 #define LED_FX_SEARCH 4
 #define LED_FX_ERROR  5
+#define LED_FX_SHUFFLE 6
+#define LED_FX_REPEAT  7
+#define LED_FX_LIKE    8
+#define LED_FX_SEEK    9
 
 #if defined(__aarch64__)
 static void led_fx_trigger_impl(int fx_type);
@@ -1133,10 +1244,77 @@ static void handle_voice_recognition(int quasar_fd, const char *text, unsigned l
         return;
     }
 
+    int64_t sleep_ms = 0;
+    int sleep_req = parse_sleep_timer_request(lower_buf, &sleep_ms);
+    if (sleep_req == 2) {
+        g_sleep_due_ms = 0;
+        log_msg("[bridge] Action: SLEEP TIMER CANCEL\n");
+        trigger_alice_suppression(quasar_fd, 2500);
+        send_alice_tts(quasar_fd, "Таймер сна отменён");
+        return;
+    }
+    if (sleep_req == 1 && sleep_ms > 0) {
+        g_sleep_due_ms = now_ms() + sleep_ms;
+        log_msg("[bridge] Action: SLEEP TIMER SET\n");
+        trigger_alice_suppression(quasar_fd, 2500);
+        char phrase[96];
+        char num[16];
+        if (sleep_ms < 60000) {
+            long secs = (long)((sleep_ms + 999) / 1000);
+            format_uint_ascii(num, (int)secs);
+            num[format_uint_ascii(num, (int)secs)] = 0;
+            str_copy(phrase, "Музыка выключится через ", sizeof(phrase));
+            str_copy(phrase + str_len(phrase), num, sizeof(phrase) - str_len(phrase));
+            str_copy(phrase + str_len(phrase), " секунд", sizeof(phrase) - str_len(phrase));
+        } else {
+            long mins = (long)((sleep_ms + 59999) / 60000);
+            format_uint_ascii(num, (int)mins);
+            num[format_uint_ascii(num, (int)mins)] = 0;
+            str_copy(phrase, "Музыка выключится через ", sizeof(phrase));
+            str_copy(phrase + str_len(phrase), num, sizeof(phrase) - str_len(phrase));
+            str_copy(phrase + str_len(phrase), " минут", sizeof(phrase) - str_len(phrase));
+        }
+        send_alice_tts(quasar_fd, phrase);
+        return;
+    }
+
+    int seek_kind = 0;
+    int64_t seek_ms = 0;
+    if (can_control_spotify && !is_explicit_search(lower_buf) &&
+        parse_voice_seek_request(lower_buf, &seek_kind, &seek_ms)) {
+        int64_t target = 0;
+        if (seek_kind == 1) {
+            int64_t pos = (int64_t)base_position_ms;
+            if (playback_speed == 1 && local_recorded_ms > 0) {
+                int64_t el = now_ms() - local_recorded_ms;
+                if (el > 0) pos += el;
+            }
+            target = pos + seek_ms;
+        } else if (seek_kind == 2) {
+            target = seek_ms;
+        } else {
+            target = track_duration_ms > 0 ? (int64_t)(track_duration_ms / 2) : 30000;
+        }
+        if (target < 0) target = 0;
+        if (track_duration_ms > 1000 && target > (int64_t)track_duration_ms - 1000) target = (int64_t)track_duration_ms - 1000;
+        if (target < 0) target = 0;
+        if (target > 600000) target = 600000;
+        char arg[24];
+        unsigned long al = format_uint_ascii(arg, (int)target);
+        arg[al] = 0;
+        log_msg("[bridge] Action: SEEK\n");
+        trigger_alice_suppression(quasar_fd, 2500);
+        if (voice_mode != VOICE_MODE_REMOTE) spotify_is_active = 1;
+        led_fx_trigger(LED_FX_SEEK);
+        run_soloist_cmd2("seek", arg);
+        return;
+    }
+
     const char *shuffle_opt = can_control_spotify ? voice_shuffle_setting(lower_buf) : 0;
     if (shuffle_opt) {
         log_msg(str_equal(shuffle_opt, "on") ? "[bridge] Action: SHUFFLE ON\n" : "[bridge] Action: SHUFFLE OFF\n");
         trigger_alice_suppression(quasar_fd, 2500);
+        led_fx_trigger(LED_FX_SHUFFLE);
         run_soloist_cmd2("shuffle", shuffle_opt);
         return;
     }
@@ -1231,6 +1409,7 @@ static void handle_voice_recognition(int quasar_fd, const char *text, unsigned l
                 str_contains(lower_buf, "повтор одного")) {
                 log_msg("[bridge] Action: REPEAT TRACK\n");
                 trigger_alice_suppression(quasar_fd, 2500);
+                led_fx_trigger(LED_FX_REPEAT);
                 run_soloist_cmd2("repeat", "track");
                 return;
             }
@@ -1239,6 +1418,7 @@ static void handle_voice_recognition(int quasar_fd, const char *text, unsigned l
                 str_contains(lower_buf, "включи повтор")) {
                 log_msg("[bridge] Action: REPEAT ON\n");
                 trigger_alice_suppression(quasar_fd, 2500);
+                led_fx_trigger(LED_FX_REPEAT);
                 run_soloist_cmd2("repeat", "context");
                 return;
             }
@@ -1247,6 +1427,7 @@ static void handle_voice_recognition(int quasar_fd, const char *text, unsigned l
                 str_contains(lower_buf, "отключи повтор")) {
                 log_msg("[bridge] Action: REPEAT OFF\n");
                 trigger_alice_suppression(quasar_fd, 2500);
+                led_fx_trigger(LED_FX_REPEAT);
                 run_soloist_cmd2("repeat", "off");
                 return;
             }
@@ -2569,7 +2750,19 @@ void _start(void) {
             run_controller("clean-cache", 0);
         }
 
-        // 6. Mode switching + Error TTS + LED Visualizer / Equalizer update & request processing
+        // 6. Sleep timer, structured state for Quasar Bridge, mode switching + Error TTS + LED update
+        if (g_sleep_due_ms > 0 && now_sync >= g_sleep_due_ms) {
+            g_sleep_due_ms = 0;
+            log_msg("[bridge] Sleep timer elapsed, pausing playback\n");
+            led_fx_clear();
+            run_soloist_cmd("pause");
+            if (quasar_fd >= 0) send_alice_tts(quasar_fd, "Музыка выключена по таймеру сна");
+        }
+        static int64_t last_state_publish_ms = 0;
+        if (now_sync - last_state_publish_ms >= 500) {
+            last_state_publish_ms = now_sync;
+            publish_soloist_state();
+        }
         check_mode_request();
         check_tts_request(quasar_fd);
         check_led_request();

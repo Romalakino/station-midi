@@ -19,6 +19,8 @@ type Config struct {
 	Updates          bool              `json:"updates"`
 	Configuration    bool              `json:"configuration"`
 	PlaySound        bool              `json:"play_sound"`
+	Memory           bool              `json:"memory"`
+	MemoryPath       string            `json:"memory_path,omitempty"`
 	MusicBaseURL     string            `json:"music_base_url,omitempty"`
 	Timezone         string            `json:"timezone"`
 	MaxRounds        int               `json:"max_rounds"`
@@ -46,6 +48,9 @@ func (c Config) Validate() error {
 		if !server.Disabled && !c.Enabled {
 			return errors.New("MCP servers require assistant_tools.enabled")
 		}
+	}
+	if c.MemoryPath != "" && (len(c.MemoryPath) > 500 || strings.ContainsAny(c.MemoryPath, "\x00\r\n")) {
+		return errors.New("invalid assistant_tools.memory_path")
 	}
 	if c.MaxRounds < 1 || c.MaxRounds > 5 || c.MaxCalls < 1 || c.MaxCalls > 10 || c.WebTimeoutMS < 100 || c.WebTimeoutMS > 20000 || c.WebMaxBytes < 1024 || c.WebMaxBytes > 2<<20 || c.WebMaxChars < 100 || c.WebMaxChars > 20000 || c.HistoryMaxScanMB < 1 || c.HistoryMaxScanMB > 64 {
 		return errors.New("invalid assistant_tools limits")

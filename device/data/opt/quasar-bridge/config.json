@@ -52,6 +52,8 @@
   "history": false,
   "time": false,
   "play_sound": false,
+  "memory": true,
+  "memory_path": "runtime/memory.json",
   "updates": false,
   "configuration": false,
   "timezone": "Europe/Moscow",

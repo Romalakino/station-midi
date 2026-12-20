@@ -50,6 +50,10 @@ static int g_led_rgb_cache_valid = 0;
 #define LED_FX_PREV   3
 #define LED_FX_SEARCH 4
 #define LED_FX_ERROR  5
+#define LED_FX_SHUFFLE 6
+#define LED_FX_REPEAT  7
+#define LED_FX_LIKE    8
+#define LED_FX_SEEK    9
 #endif
 static int g_led_fx_enabled = 1;
 static int g_led_fx_type = LED_FX_NONE;
@@ -656,7 +660,9 @@ static void check_led_request(void) {
         sys_unlink(fx_path);
 
         if (fn > 0) {
-            if (fx_cmd[0] == 'e') {
+            if (str_contains(fx_cmd, "spotify-like") || str_contains(fx_cmd, "spotify-unlike")) {
+                led_fx_trigger(LED_FX_LIKE);
+            } else if (fx_cmd[0] == 'e') {
                 led_fx_trigger(LED_FX_ERROR);
             } else if (fx_cmd[0] == 'p') {
                 int64_t fnow = now_ms();
@@ -673,6 +679,14 @@ static void check_led_request(void) {
                 led_fx_trigger(LED_FX_PREV);
             } else if (fx_cmd[0] == 'c') {
                 led_fx_clear();
+            } else if (fx_cmd[0] == 'h') {
+                led_fx_trigger(LED_FX_SHUFFLE);
+            } else if (fx_cmd[0] == 't') {
+                led_fx_trigger(LED_FX_REPEAT);
+            } else if (fx_cmd[0] == 'l') {
+                led_fx_trigger(LED_FX_LIKE);
+            } else if (fx_cmd[0] == 'k') {
+                led_fx_trigger(LED_FX_SEEK);
             }
         }
     }
@@ -839,7 +853,7 @@ static int led_fx_render(int64_t now) {
     }
 
     if (g_led_fx_type == LED_FX_SEARCH) {
-        if (elapsed >= 10000) return 0;
+        if (elapsed >= 30000) return 0;
         int64_t period = 960;
         uint32_t step = (uint32_t)(((elapsed % period) * 256) / period) & 255;
         uint32_t head = (256 - step) & 255;
@@ -848,14 +862,84 @@ static int led_fx_render(int64_t now) {
             env = 32;
         } else if (elapsed < 120) {
             env = 32 + (uint32_t)((elapsed * 223) / 120);
-        } else if (elapsed >= 9700) {
-            env = led_gamma((uint32_t)(((10000 - elapsed) * 255) / 300));
+        } else if (elapsed >= 29700) {
+            env = led_gamma((uint32_t)(((30000 - elapsed) * 255) / 300));
         }
         for (int i = 0; i < n_zones; i++) {
             int z = start + i;
             uint32_t zpos = ((uint32_t)i * 256) / (uint32_t)n_zones;
             uint32_t dist_behind = (zpos - head + 256) & 255;
             uint32_t shape = led_comet_level(dist_behind, hw_trail, hw_lead);
+            uint32_t lvl = (shape * env) / 255;
+            uint32_t v = (peak * lvl) / 255;
+            int r = 0, g = 0, b = 0;
+            led_fx_spotify_rgb(v, &r, &g, &b);
+            write_zone_rgb_if_changed(i, z, r, g, b);
+        }
+        return 1;
+    }
+
+    if (g_led_fx_type == LED_FX_SHUFFLE) {
+        if (elapsed >= 560) return 0;
+        uint32_t phase = (uint32_t)((elapsed * 2 * 256) / 560) & 255;
+        uint32_t s = led_sin256(phase);
+        uint32_t lvl = (s > 32) ? s : 32;
+        uint32_t v = (peak * lvl) / 255;
+        int r = 0, g = 0, b = 0;
+        led_fx_spotify_rgb(v, &r, &g, &b);
+        for (int i = 0; i < n_zones; i++) {
+            int alt = (i % 2 == 0) ? 1 : 0;
+            int rr = alt ? r : 0, gg = alt ? g : 0, bb = alt ? b : 0;
+            write_zone_rgb_if_changed(i, start + i, rr, gg, bb);
+        }
+        return 1;
+    }
+
+    if (g_led_fx_type == LED_FX_REPEAT) {
+        if (elapsed >= 720) return 0;
+        uint32_t step = (uint32_t)(((elapsed % 360) * 256) / 360) & 255;
+        uint32_t head = (256 - step) & 255;
+        for (int i = 0; i < n_zones; i++) {
+            int z = start + i;
+            uint32_t zpos = ((uint32_t)i * 256) / (uint32_t)n_zones;
+            uint32_t dist = (zpos - head + 256) & 255;
+            uint32_t shape = led_comet_level(dist, hw_trail, hw_lead);
+            uint32_t v = (peak * shape) / 255;
+            int r = 0, g = 0, b = 0;
+            led_fx_spotify_rgb(v, &r, &g, &b);
+            write_zone_rgb_if_changed(i, z, r, g, b);
+        }
+        return 1;
+    }
+
+    if (g_led_fx_type == LED_FX_LIKE) {
+        if (elapsed >= 560) return 0;
+        uint32_t lvl = 0;
+        if (elapsed < 160) lvl = (uint32_t)((elapsed * 255) / 160);
+        else if (elapsed < 280) lvl = 255;
+        else if (elapsed < 420) lvl = (uint32_t)(((420 - elapsed) * 255) / 140);
+        else if (elapsed < 520) lvl = (uint32_t)(((elapsed - 420) * 255) / 100);
+        else if (elapsed < 560) lvl = (uint32_t)(((560 - elapsed) * 255) / 40);
+        uint32_t v = (peak * lvl) / 255;
+        int r = 0, g = 0, b = 0;
+        led_fx_spotify_rgb(v, &r, &g, &b);
+        for (int i = 0; i < n_zones; i++) {
+            write_zone_rgb_if_changed(i, start + i, r, g, b);
+        }
+        return 1;
+    }
+
+    if (g_led_fx_type == LED_FX_SEEK) {
+        if (elapsed >= 640) return 0;
+        uint32_t step = (uint32_t)((elapsed * 256) / 640) & 255;
+        uint32_t head = (256 - step) & 255;
+        uint32_t env = 255;
+        if (elapsed >= 540) env = led_gamma((uint32_t)(((640 - elapsed) * 255) / 100));
+        for (int i = 0; i < n_zones; i++) {
+            int z = start + i;
+            uint32_t zpos = ((uint32_t)i * 256) / (uint32_t)n_zones;
+            uint32_t dist = (zpos - head + 256) & 255;
+            uint32_t shape = led_comet_level(dist, hw_trail, hw_lead);
             uint32_t lvl = (shape * env) / 255;
             uint32_t v = (peak * lvl) / 255;
             int r = 0, g = 0, b = 0;
@@ -912,6 +996,52 @@ static void led_heal_ring_tick(int64_t now) {
     }
 }
 
+/* Paused Spotify shows a dim slow green breath; buffering shows a green running
+ * pulse. Both release the ring back to ledfb-ring as soon as playback stops. */
+static int led_spotify_idle_render(int64_t now, int buffering) {
+    int n_zones = g_led_hw.num_zones;
+    if (n_zones <= 0 || n_zones > 24) return 0;
+    int start = g_led_hw.is_zero_indexed ? 0 : 1;
+    uint32_t peak = (g_led_brightness <= 0) ? 0 : (uint32_t)g_led_brightness;
+    if (peak > 255) peak = 255;
+
+    if (buffering) {
+        if (peak < 60) peak = 60;
+        int64_t period = (g_led_fx_queued_ms > 0) ? g_led_fx_queued_ms : 1100;
+        int64_t elapsed = now - g_led_fx_start_ms;
+        uint32_t step = (uint32_t)((elapsed * 256) / period) & 255;
+        uint32_t head = (256 - step) & 255;
+        uint32_t hw_trail = (n_zones <= 3) ? 94 : 76;
+        uint32_t hw_lead = (n_zones <= 3) ? 70 : 52;
+        for (int i = 0; i < n_zones; i++) {
+            int z = start + i;
+            uint32_t zpos = ((uint32_t)i * 256) / (uint32_t)n_zones;
+            uint32_t dist = (zpos - head + 256) & 255;
+            uint32_t shape = led_comet_level(dist, hw_trail, hw_lead);
+            uint32_t v = (peak * shape) / 255;
+            if (v < 3) v = 0;
+            int r = 0, g = 0, b = 0;
+            led_fx_spotify_rgb(v, &r, &g, &b);
+            write_zone_rgb_if_changed(i, z, r, g, b);
+        }
+        return 1;
+    }
+
+    int64_t period = (g_led_fx_queued_ms > 0) ? g_led_fx_queued_ms : 2600;
+    int64_t elapsed = now - g_led_fx_start_ms;
+    uint32_t phase = (uint32_t)((elapsed * 256) / period) & 255;
+    uint32_t s = led_sin256(phase);
+    uint32_t lvl = 16 + (s * 46) / 255;
+    uint32_t v = (lvl * peak) / 255;
+    if (v < 4) v = 4;
+    int r = 0, g = 0, b = 0;
+    led_fx_spotify_rgb(v, &r, &g, &b);
+    for (int i = 0; i < n_zones; i++) {
+        write_zone_rgb_if_changed(i, start + i, r, g, b);
+    }
+    return 1;
+}
+
 static void led_visualizer_tick(int64_t now) {
     if (!g_led_hw.detected) return;
 
@@ -957,7 +1087,7 @@ static void led_visualizer_tick(int64_t now) {
         g_led_fx_queued_ms = 0;
     } else if (g_led_fx_type != LED_FX_NONE) {
         if (g_led_fx_start_ms == 0) {
-            int64_t wait_limit = (g_led_fx_type == LED_FX_SEARCH) ? 10000 : 2500;
+            int64_t wait_limit = (g_led_fx_type == LED_FX_SEARCH) ? 30000 : 2500;
             if (g_led_fx_queued_ms > 0 && now >= g_led_fx_queued_ms && (now - g_led_fx_queued_ms) > wait_limit) {
                 g_led_fx_type = LED_FX_NONE;
                 g_led_fx_queued_ms = 0;
@@ -986,6 +1116,28 @@ static void led_visualizer_tick(int64_t now) {
     }
 
     if (!g_led_enabled || !led_music_playing()) {
+        int idle = 0;
+        if (g_led_enabled && voice_mode != VOICE_MODE_YANDEX && spotify_device_is_active &&
+            (playback_status == 2 || playback_status == 3)) {
+            idle = playback_status;
+        }
+        if (idle) {
+            if (g_led_fx_start_ms == 0 || g_led_fx_queued_ms != (idle == 3 ? 1100 : 2600)) {
+                g_led_fx_start_ms = now;
+                g_led_fx_queued_ms = (idle == 3 ? 1100 : 2600);
+                g_last_led_tick_ms = 0;
+            }
+            if (g_last_led_tick_ms != 0 && (now - g_last_led_tick_ms) < 30) return;
+            g_last_led_tick_ms = now;
+            if (led_spotify_idle_render(now, idle == 3)) {
+                g_led_last_active = 1;
+                g_led_ring_dirty = 1;
+                g_led_rgb_cache_valid = 1;
+            }
+            return;
+        }
+        g_led_fx_start_ms = 0;
+        g_led_fx_queued_ms = 0;
         if (g_led_last_active || g_led_ring_dirty) {
             led_all_off();
         }

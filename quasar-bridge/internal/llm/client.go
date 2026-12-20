@@ -172,8 +172,10 @@ func (c *Client) chatCompletions(ctx context.Context, messages []Message, struct
 		request["tool_choice"] = "auto"
 		request["parallel_tool_calls"] = true
 	}
+	started := time.Now()
 	data, err := c.post(ctx, "/chat/completions", request)
 	if err != nil {
+		recordLLMResult(time.Since(started), usage{}, true)
 		return Message{}, err
 	}
 	var result struct {
@@ -181,22 +183,28 @@ func (c *Client) chatCompletions(ctx context.Context, messages []Message, struct
 			Message      Message `json:"message"`
 			FinishReason string  `json:"finish_reason"`
 		} `json:"choices"`
+		Usage usage `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
+		recordLLMResult(time.Since(started), usage{}, true)
 		return Message{}, errors.New("invalid LLM response")
 	}
 	if len(result.Choices) == 0 || (strings.TrimSpace(result.Choices[0].Message.Content) == "" && len(result.Choices[0].Message.ToolCalls) == 0) {
+		recordLLMResult(time.Since(started), result.Usage, true)
 		return Message{}, errors.New("LLM returned no answer")
 	}
 	switch result.Choices[0].FinishReason {
 	case "length":
+		recordLLMResult(time.Since(started), result.Usage, true)
 		return Message{}, errors.New("LLM answer exceeded token budget")
 	case "error":
 		// Some OpenAI-compatible gateways (e.g. Hermes Agent) report a failed provider call as
 		// HTTP 200 with finish_reason "error" and a diagnostic text in content; speaking that
 		// text would read an internal error message aloud.
+		recordLLMResult(time.Since(started), result.Usage, true)
 		return Message{}, errors.New("LLM backend reported an error")
 	}
+	recordLLMResult(time.Since(started), result.Usage, false)
 	m := result.Choices[0].Message
 	m.Role = "assistant"
 	return m, nil

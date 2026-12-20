@@ -22,6 +22,7 @@ import (
 	"quasarbridge/internal/bridge"
 	"quasarbridge/internal/dialogue"
 	"quasarbridge/internal/journal"
+	"quasarbridge/internal/llm"
 )
 
 type diagnosticControl struct {
@@ -32,6 +33,7 @@ type diagnosticControl struct {
 	MusicQueue    *assistant.MusicQueue
 	Status        func() map[string]any
 	AirPlay       *airPlayControl
+	Speaker       *speakerPanel
 	Network       func() bool
 	QueryBusy     *atomic.Bool
 	YandexQuery   func(context.Context, string, *queryDialog) (string, error)
@@ -51,6 +53,12 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 	if control.ChatGPT != nil {
 		control.ChatGPT.register(mux, register, control.Configuration)
 	}
+	if control.Speaker != nil {
+		control.Speaker.register(mux, register)
+	}
+	register("GET /diagnostics/api/metrics", func(w http.ResponseWriter, r *http.Request) {
+		writeDiagnosticJSON(w, http.StatusOK, llm.MetricsSnapshot())
+	})
 	register("GET /diagnostics/api/status", func(w http.ResponseWriter, r *http.Request) {
 		state := map[string]any{}
 		if control.Status != nil {
@@ -59,7 +67,9 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 		state["capabilities"] = map[string]bool{
 			"query": control.Engine != nil, "decide": control.Engine != nil, "config": control.Configuration != nil,
 			"history": control.Logs != nil && control.Logs.Config().Path != "", "airplay": control.AirPlay != nil,
+			"speaker": control.Speaker != nil,
 		}
+		state["llm_metrics"] = llm.MetricsSnapshot()
 		writeDiagnosticJSON(w, http.StatusOK, state)
 	})
 	register("GET /diagnostics/api/config", func(w http.ResponseWriter, r *http.Request) {

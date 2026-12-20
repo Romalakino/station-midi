@@ -56,6 +56,11 @@
       <h2 class="subheading">Сервисы станции</h2>
       <dl id="overview-state" class="facts"><div><dt>Состояние</dt><dd>Загружаем…</dd></div></dl>
       <section class="surface"><h3>Настройки Bridge</h3><p id="overview-config">Загружаем настройки…</p><a class="text-link" href="#settings">Открыть настройки</a></section>
+      <section class="surface" aria-labelledby="speaker-control-title"><h3 id="speaker-control-title">Музыка (Soloist)</h3><p id="speaker-state">Загружаем…</p>
+        <div class="actions" id="speaker-controls"><button type="button" data-speaker="play">Играть</button><button type="button" data-speaker="pause">Пауза</button><button type="button" data-speaker="prev">Предыдущий</button><button type="button" data-speaker="next">Следующий</button><button type="button" data-speaker="volume_down">Тише</button><button type="button" data-speaker="volume_up">Громче</button><button type="button" data-speaker="mode_spotify">Spotify</button><button type="button" data-speaker="mode_yandex">Яндекс</button><button type="button" data-speaker="mode_remote">Пульт</button></div>
+        <p id="speaker-message" class="notice" role="status" hidden></p>
+        <ol id="speaker-history" class="detail-list"></ol>
+      </section>
       <section class="surface" aria-labelledby="overview-features-title"><h3 id="overview-features-title">Возможности</h3><div id="feature-state" class="feature-list"><span>Загружаем…</span></div></section>
       <details class="surface technical-details"><summary>Техническое состояние</summary><dl id="technical-state" class="detail-list"></dl><details class="raw-state"><summary>Полный ответ состояния</summary><pre id="status-json" tabindex="0" aria-label="Техническое состояние Bridge в JSON">Загружаем…</pre></details></details>
     </section>

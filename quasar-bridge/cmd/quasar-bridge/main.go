@@ -246,6 +246,7 @@ func main() {
 		return client.Query(ctx, text)
 	}
 	configuration.restart = func(ctx context.Context) (any, error) { return update.New(*path).Restart(ctx) }
+	engine.Privacy = (&privacyControl{Configuration: configuration, Logs: logs}).Handle
 	engine.Configuration = cfg.AssistantTools.Enabled && cfg.AssistantTools.Configuration
 	if cfg.Mode == "hybrid" {
 		engine.Diagnostics = configuration.SetDiagnosticsNetworkAccess
@@ -302,7 +303,8 @@ func main() {
 		}
 		tools := &assistant.Tools{Updater: update.New(*path), Configuration: configuration, Config: cfg.AssistantTools, JournalConfig: source, WebReader: reader, Playback: musicPlayback, TTSMarkup: cfg.LLMTTSMarkup}
 		engine.Music = tools
-		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls, Timezone: cfg.AssistantTools.Timezone, Now: time.Now, DynamicContext: speakerFacts}
+		assistantConfig := cfg.AssistantTools
+		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: assistantConfig.SystemPrompt, MaxRounds: assistantConfig.MaxRounds, MaxCalls: assistantConfig.MaxCalls, Timezone: assistantConfig.Timezone, Now: time.Now, DynamicContext: func() string { return speakerFacts(assistantConfig) }}
 		go tools.Warm(ctx)
 	}
 	if err := engine.SetRouting(cfg.Routing); err != nil {
@@ -414,7 +416,14 @@ func main() {
 		result["diagnostics"] = map[string]any{"network_access": configuration.diagnosticsNetworkAccess(), "port": cfg.Diagnostics.Port, "address": panel.Address()}
 		return result
 	}
-	panelControl := diagnosticControl{ChatGPT: &panelChatGPT{store: chatgpt.Store{Path: cfg.LLMChatGPTAuthFile}}, Configuration: configuration, Engine: engine, Logs: logs, MusicQueue: musicQueue, Status: panelStatus, AirPlay: airPlay, Network: configuration.diagnosticsNetworkAccess, QueryBusy: new(atomic.Bool), YandexQuery: yandexQuery, Dialogs: newQueryDialogs(time.Duration(cfg.DialogueContext.TTLSeconds) * time.Second)}
+	speakerPanelControl := &speakerPanel{
+		StatePath:   "/data/opt/soloist/data/requests/state.json",
+		HistoryPath: "/data/opt/soloist/data/requests/history.json",
+		ControlPath: "/data/opt/soloist/scripts/control.sh",
+		ModePath:    "/data/opt/soloist/data/requests/mode",
+		Network:     configuration.diagnosticsNetworkAccess,
+	}
+	panelControl := diagnosticControl{ChatGPT: &panelChatGPT{store: chatgpt.Store{Path: cfg.LLMChatGPTAuthFile}}, Configuration: configuration, Engine: engine, Logs: logs, MusicQueue: musicQueue, Status: panelStatus, AirPlay: airPlay, Speaker: speakerPanelControl, Network: configuration.diagnosticsNetworkAccess, QueryBusy: new(atomic.Bool), YandexQuery: yandexQuery, Dialogs: newQueryDialogs(time.Duration(cfg.DialogueContext.TTLSeconds) * time.Second)}
 	registerPanel := func(m *http.ServeMux) {
 		registerDiagnostics(m, diagnosticLogs, func() map[string]any { return airPlayHealth(airPlay) }, configuration.diagnosticsNetworkAccess)
 		registerDiagnosticsAPI(m, panelControl)
@@ -528,7 +537,6 @@ func serveBridgeHTTPWithDiagnostics(server *http.Server, cert, key string, clean
 	return server.Serve(listener)
 }
 
-
 func readSmallFile(path string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -562,24 +570,80 @@ func lastLogLine(path string, window int64) string {
 	return ""
 }
 
-func speakerFacts() string {
+type soloistState struct {
+	Mode     string `json:"mode"`
+	Playback string `json:"playback"`
+	Track    string `json:"track"`
+	Artist   string `json:"artist"`
+	Volume   int    `json:"volume"`
+}
+
+func speakerFacts(cfg assistant.Config) string {
 	mode := readSmallFile("/data/opt/soloist/data/requests/mode_state")
 	var parts []string
-	if mode != "" {
-		parts = append(parts, "режим музыки: "+mode)
-		if mode == "spotify" {
-			if line := lastLogLine("/tmp/soloist.log", 4096); line != "" {
-				for _, marker := range []string{" playing spotify:", " paused spotify:", "no longer active device", "became active device"} {
-					if strings.Contains(line, marker) {
-						parts = append(parts, "Spotify (последнее состояние): "+line)
-						break
-					}
+	if stateRaw, err := os.ReadFile("/data/opt/soloist/data/requests/state.json"); err == nil {
+		var state soloistState
+		if json.Unmarshal(stateRaw, &state) == nil {
+			if state.Mode != "" {
+				mode = state.Mode
+			}
+			if state.Track != "" {
+				text := "сейчас " + state.Playback + ": " + state.Track
+				if state.Artist != "" {
+					text += " — " + state.Artist
 				}
+				if state.Volume > 0 {
+					text += fmt.Sprintf(", громкость %d%%", state.Volume)
+				}
+				parts = append(parts, text)
+			} else if state.Playback != "" {
+				parts = append(parts, "воспроизведение: "+state.Playback)
+			}
+		}
+	}
+	if len(parts) == 0 && mode == "spotify" {
+		if line := lastLogLine("/tmp/soloist.log", 4096); line != "" {
+			for _, marker := range []string{" playing spotify:", " paused spotify:", "no longer active device", "became active device"} {
+				if strings.Contains(line, marker) {
+					parts = append(parts, "Spotify (последнее состояние): "+line)
+					break
+				}
+			}
+		}
+	}
+	if mode != "" {
+		parts = append([]string{"режим музыки: " + mode}, parts...)
+	}
+	if historyRaw, err := os.ReadFile("/data/opt/soloist/data/requests/history.json"); err == nil {
+		var history []soloistState
+		if json.Unmarshal(historyRaw, &history) == nil && len(history) > 0 {
+			var names []string
+			for _, item := range history {
+				if item.Track == "" {
+					continue
+				}
+				name := item.Track
+				if item.Artist != "" {
+					name += " — " + item.Artist
+				}
+				names = append(names, name)
+				if len(names) >= 5 {
+					break
+				}
+			}
+			if len(names) > 0 {
+				parts = append(parts, "последние треки: "+strings.Join(names, "; "))
 			}
 		}
 	}
 	if len(parts) == 0 {
 		return ""
 	}
-	return "Состояние колонки: " + strings.Join(parts, "; ") + "."
+	result := "Состояние колонки: " + strings.Join(parts, "; ") + "."
+	if cfg.Memory {
+		if summary := assistant.MemorySummary(cfg.MemoryPath, 400); summary != "" {
+			result += " " + summary
+		}
+	}
+	return result
 }

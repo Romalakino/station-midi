@@ -398,7 +398,7 @@ like_current() {
         PUT \
         '^[[:space:]]*\[[[:space:]]*true[[:space:]]*\][[:space:]]*$' already_liked 'Уже в любимых' \
         '^[[:space:]]*\[[[:space:]]*true[[:space:]]*\][[:space:]]*$' liked 'Добавлен в любимые' \
-        play spotify-like
+        play l
 }
 
 unlike_current() {
@@ -406,7 +406,7 @@ unlike_current() {
         DELETE \
         '^[[:space:]]*\[[[:space:]]*false[[:space:]]*\][[:space:]]*$' not_liked 'Уже отсутствует в любимых' \
         '^[[:space:]]*\[[[:space:]]*false[[:space:]]*\][[:space:]]*$' unliked 'Убран из любимых' \
-        '' spotify-unlike
+        l l
 }
 
 emit_play_tts() {

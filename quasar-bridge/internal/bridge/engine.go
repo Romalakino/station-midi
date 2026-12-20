@@ -39,6 +39,7 @@ type Engine struct {
 	SystemPrompt  string
 	Diagnostics   func(context.Context, bool) (string, error)
 	AirPlay       AirPlayController
+	Privacy       func(context.Context, string) (string, error)
 	LLM           Completer
 	Assistant     Completer
 	Home          HomeHandler
@@ -117,6 +118,14 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 			return result, errors.New("live diagnostics control is unavailable")
 		}
 		answer, err := e.Diagnostics(ctx, enabled)
+		result.Answer = answer
+		return result, err
+	case "privacy":
+		action, ok := configvoice.PrivacyCommand(text)
+		if !ok || e.Privacy == nil {
+			return result, errors.New("privacy control is unavailable")
+		}
+		answer, err := e.Privacy(ctx, action)
 		result.Answer = answer
 		return result, err
 	case "recovery":
@@ -316,6 +325,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	}
 	if _, ok := configvoice.DiagnosticsCommand(text); ok {
 		return RouteDecision{Route: "diagnostics", Source: "bridge_diagnostics"}
+	}
+	if _, ok := configvoice.PrivacyCommand(text); ok && e.Privacy != nil {
+		return RouteDecision{Route: "privacy", Source: "bridge_privacy"}
 	}
 	if e.Configuration && configvoice.InConversation(text, snapshot.Messages) {
 		return RouteDecision{Route: "llm", Source: "bridge_configuration"}
