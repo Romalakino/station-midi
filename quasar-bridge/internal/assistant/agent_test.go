@@ -186,3 +186,25 @@ func TestAgentInjectsCurrentDateTimeInTimezone(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentInjectsDynamicSpeakerContext(t *testing.T) {
+	var system string
+	a := Agent{
+		SystemPrompt:   "Помощник",
+		Timezone:       "Europe/Moscow",
+		DynamicContext: func() string { return "Состояние колонки: режим музыки: yandex." },
+		Tools:          &Tools{Config: DefaultConfig()},
+		MaxRounds:      1,
+		MaxCalls:       1,
+		Client: chatFunc(func(_ context.Context, messages []llm.Message, _ []llm.Tool) (llm.Message, error) {
+			system = messages[0].Content
+			return llm.Message{Content: "ok"}, nil
+		}),
+	}
+	if _, err := a.Complete(t.Context(), []llm.Message{{Role: "user", Content: "что играет?"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(system, "Состояние колонки: режим музыки: yandex.") || !strings.Contains(system, "Не выдумывай состояние колонки") {
+		t.Fatalf("missing speaker context: %q", system)
+	}
+}

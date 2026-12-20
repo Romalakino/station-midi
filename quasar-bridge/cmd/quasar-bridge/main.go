@@ -305,7 +305,7 @@ func main() {
 			tools.AirPlay = airPlay
 		}
 		engine.Music = tools
-		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls, Timezone: cfg.AssistantTools.Timezone, Now: time.Now}
+		engine.Assistant = &assistant.Agent{Client: lc, Tools: tools, SystemPrompt: cfg.AssistantTools.SystemPrompt, MaxRounds: cfg.AssistantTools.MaxRounds, MaxCalls: cfg.AssistantTools.MaxCalls, Timezone: cfg.AssistantTools.Timezone, Now: time.Now, DynamicContext: speakerFacts}
 	}
 	if err := engine.SetRouting(cfg.Routing); err != nil {
 		slog.Error("routing rejected", "error", err)
@@ -528,4 +528,60 @@ func serveBridgeHTTPWithDiagnostics(server *http.Server, cert, key string, clean
 		return server.ServeTLS(listener, cert, key)
 	}
 	return server.Serve(listener)
+}
+
+
+func readSmallFile(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func lastLogLine(path string, window int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err == nil && info.Size() > window {
+		_, _ = f.Seek(-window, io.SeekEnd)
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(string(data), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" && !strings.HasPrefix(line, "{") {
+			if len(line) > 220 {
+				line = line[:220]
+			}
+			return line
+		}
+	}
+	return ""
+}
+
+func speakerFacts() string {
+	mode := readSmallFile("/data/opt/soloist/data/requests/mode_state")
+	var parts []string
+	if mode != "" {
+		parts = append(parts, "режим музыки: "+mode)
+		if mode == "spotify" {
+			if line := lastLogLine("/tmp/soloist.log", 4096); line != "" {
+				for _, marker := range []string{" playing spotify:", " paused spotify:", "no longer active device", "became active device"} {
+					if strings.Contains(line, marker) {
+						parts = append(parts, "Spotify (последнее состояние): "+line)
+						break
+					}
+				}
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Состояние колонки: " + strings.Join(parts, "; ") + "."
 }

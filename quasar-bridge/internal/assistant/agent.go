@@ -34,6 +34,7 @@ type Agent struct {
 	MaxRounds, MaxCalls int
 	Timezone            string
 	Now                 func() time.Time
+	DynamicContext      func() string
 }
 
 var russianMonths = [...]string{
@@ -101,6 +102,11 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
 			now = a.Now()
 		}
 		system += "\nСейчас: " + russianDateTime(now.In(loc)) + " (" + tz + "). Используй эту дату и время для вопросов о текущем дне, времени и оставшихся днях; не угадывай их."
+	}
+	if a.DynamicContext != nil {
+		if facts := strings.TrimSpace(a.DynamicContext()); facts != "" {
+			system += "\n" + facts + " Не выдумывай состояние колонки, если оно не указано."
+		}
 	}
 	conversation := make([]llm.Message, 0, len(messages)+1)
 	for _, message := range messages {
