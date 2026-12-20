@@ -109,7 +109,7 @@ index 7c16174..43d5089 100644
  		t.Errorf("unexpected tool count with airplay.disabled=%v: %+v", airPlayDisabled, tools)
  		return ""
 diff --git a/internal/assistant/agent.go b/internal/assistant/agent.go
-index 8efef0c..6cb9381 100644
+index 8efef0c..8757f6c 100644
 --- a/internal/assistant/agent.go
 +++ b/internal/assistant/agent.go
 @@ -4,12 +4,15 @@ import (
@@ -166,15 +166,16 @@ index 8efef0c..6cb9381 100644
  func (a *Agent) Complete(ctx context.Context, messages []llm.Message, structured bool) (string, error) {
  	private := false
  	return a.complete(ctx, messages, structured, &private)
-@@ -49,6 +76,7 @@ func (a *Agent) CompleteDialogue(ctx context.Context, messages []llm.Message, pr
+@@ -49,6 +76,8 @@ func (a *Agent) CompleteDialogue(ctx context.Context, messages []llm.Message, pr
  	return answer, private, err
  }
  func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured bool, historyRead *bool) (string, error) {
 +	ledring.Set("white")
++	defer ledring.Release()
  	if structured {
  		return "", errors.New("assistant tools do not support structured planning")
  	}
-@@ -65,13 +93,12 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
+@@ -65,13 +94,12 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
  		a.Tools = tools
  	}
  	// Qwen chat templates require exactly one initial system message.
@@ -190,7 +191,7 @@ index 8efef0c..6cb9381 100644
  	conversation := make([]llm.Message, 0, len(messages)+1)
  	for _, message := range messages {
  		if message.Role == "system" {
-@@ -80,6 +107,25 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
+@@ -80,6 +108,25 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
  			conversation = append(conversation, message)
  		}
  	}
@@ -216,7 +217,7 @@ index 8efef0c..6cb9381 100644
  	messages = append([]llm.Message{{Role: "system", Content: system}}, conversation...)
  	count := 0
  	seen := map[string]bool{}
-@@ -119,6 +165,7 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
+@@ -119,6 +166,7 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
  			}
  		}
  	}
@@ -224,7 +225,7 @@ index 8efef0c..6cb9381 100644
  	for round := 0; round <= a.MaxRounds; round++ {
  		if err := ctx.Err(); err != nil {
  			return "", err
-@@ -133,12 +180,13 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
+@@ -133,12 +181,13 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
  			}
  			tools = filtered
  		}
@@ -240,7 +241,7 @@ index 8efef0c..6cb9381 100644
  			callCtx = llm.WithoutHostedTools(callCtx)
  		}
  		msg, err := a.Client.Chat(callCtx, messages, tools)
-@@ -162,6 +210,34 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
+@@ -162,6 +211,34 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
  			seen[call.ID] = true
  		}
  		messages = append(messages, msg)
@@ -275,7 +276,7 @@ index 8efef0c..6cb9381 100644
  		for _, call := range msg.ToolCalls {
  			if err := ctx.Err(); err != nil {
  				return "", err
-@@ -177,11 +253,31 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
+@@ -177,11 +254,31 @@ func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured
  	return "", errors.New("assistant tool round budget exceeded")
  }
  

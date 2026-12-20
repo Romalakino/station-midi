@@ -77,6 +77,7 @@ func (a *Agent) CompleteDialogue(ctx context.Context, messages []llm.Message, pr
 }
 func (a *Agent) complete(ctx context.Context, messages []llm.Message, structured bool, historyRead *bool) (string, error) {
 	ledring.Set("white")
+	defer ledring.Release()
 	if structured {
 		return "", errors.New("assistant tools do not support structured planning")
 	}
