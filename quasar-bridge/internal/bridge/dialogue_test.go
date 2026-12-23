@@ -235,3 +235,33 @@ func TestSlowClassifierCannotUndoNewerDialogueTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestCloudAnswerContextFeedsNextLocalQuestion(t *testing.T) {
+	off := false
+	cfg := DefaultRoutingConfig()
+	cfg.DefaultRoute = "llm"
+	cfg.Classifier.Enabled = &off
+	var got []llm.Message
+	e := &Engine{LLM: completionFunc(func(_ context.Context, m []llm.Message, structured bool) (string, error) {
+		if structured {
+			t.Fatal("classifier disabled")
+		}
+		got = m
+		return "Ответ модели.", nil
+	})}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx := dialogue.WithSpeaker(t.Context(), "speaker")
+	if first, err := e.Resolve(ctx, "Какая погода в Казани?"); err != nil || first.Route != "yandex" {
+		t.Fatal(first, err)
+	}
+	e.RecordDelivered(ctx, "Какая погода в Казани?", "В Казани облачно.", true, false)
+	second, err := e.Resolve(ctx, "Так что там по осадкам?")
+	if err != nil || second.Route != "llm" {
+		t.Fatal(second, err)
+	}
+	if len(got) != 4 || got[1].Content != "Какая погода в Казани?" || got[2].Role != "assistant" || got[2].Content != "В Казани облачно." || got[3].Content != "Так что там по осадкам?" {
+		t.Fatalf("cloud answer missing from local context: %+v", got)
+	}
+}

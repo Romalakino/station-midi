@@ -3,8 +3,10 @@
 Патч лежит в `patches/quasar-bridge.patch` и применяется к дереву исходников
 upstream **v0.8.2** из корня репозитория Quasar Bridge. Он добавляет LED-кольцо
 (белый/синий с возвратом триггера `ledfb-ring`), прослушивание после
-LLM-ответа в потоковом режиме и сохранение контекста диалога на
-playback-командах, уходящих в Яндекс.
+LLM-ответа в потоковом режиме, сохранение контекста диалога на
+playback-командах и между ответом Яндекса и следующим вопросом к LLM,
+а также одобренные функции колонки (история/state, перемотка, sleep timer,
+память, метрики токенов, приватность, веб-панель).
 
 ## Изменённые и новые файлы
 
@@ -16,7 +18,9 @@ playback-командах, уходящих в Яндекс.
 | `packaging/speaker/control.sh`, `packaging/speaker/install.sh` | изменён | `start` запускает watchdog и перезапускает живой, но нездоровый Bridge; `stop` останавливает watchdog; новые скрипты включены в установку. |
 | `cmd/quasar-bridge/main.go` | изменён | Импорт `quasarbridge/internal/ledring`; вызов `ledring.Heal()` после стартового лога и до чтения конфигурации. |
 | `internal/assistant/agent.go` | изменён | Импорт `ledring`; `ledring.Set("white")` в начале `complete()` (на время работы LLM); в `execute()` для инструментов с `web_search`/`web_fetch` в имени — `ledring.Set("blue")` и `defer ledring.Set("white")`. |
-| `internal/bridge/engine.go` | изменён | В `ResolveDecision`: `preserveDialogue := route == "yandex" && playback.Command(text) != ""`; очистка диалога (`Clear`) выполняется только если `!preserveDialogue` и сработало старое условие смены маршрута. Контекст сохраняется после «стоп/пауза/дальше/назад/следующий…» в Яндекс. |
+| `internal/bridge/engine.go` | изменён | В `ResolveDecision`: `preserveDialogue := route == "yandex" && playback.Command(text) != ""`; очистка диалога (`Clear`) выполняется только если `!preserveDialogue` и сработало старое условие смены маршрута. В `Fallback` история берётся из `dialogue.History`, если локальных реплик нет или они совпадают с хвостом полной ленты: уточнение после ответа Алисы (`yandex`→`llm`) сохраняет тему. |
+| `internal/dialogue/replay.go`, `replay_test.go` | изменён | Добавлен `Store.History`: полная delivered-лента (включая облачные ответы `yandex`, которые намеренно не попадают в локальный `View`), с TTL и лимитами. Сброс/действия по-прежнему очищают replay. |
+| `cmd/quasar-bridge/privacy.go`, `speaker_panel.go`, `internal/assistant/memory.go`, `internal/configvoice/privacy.go`, `internal/journal/journal.go`, `internal/llm/metrics.go` | новые/изменённые | Одобренные функции из commit 84a48ce: голосовые команды приватности, веб-панель/плеер, память и заметки, журнал диалогов, метрики токенов и state/history/перемотка/sleep timer. |
 | `internal/bridge/native.go` | изменён | Импорт `ledring`; `ledring.Release()` при завершении воспроизведения (`RequestStat`: `OnSoundPlayerEndTime`/`OnPlayerEnd`), по таймауту запроса (90 с), при `CancelRequest`, при `p.ctx.Err()`, при ошибке резолва, при `p.canceled`, при ошибке `reply`, в `discardStale`; `p.listenOnStreamStart = decision.Source == "dialogue_retry" || decision.Route == "llm"` (в upstream только `dialogue_retry`) — чтобы после ответа LLM/повтора колонка продолжала слушать без слова активации. |
 | `patches/quasar-bridge.patch` | новый (в нашем репозитории) | Единый unified diff всех изменений выше. |
 

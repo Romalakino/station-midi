@@ -381,3 +381,28 @@ ls -ld /data/opt/backups && ls -l /data/opt/backups | tail -5
 ```
 
 Если кольцо зависло в белом при живом Bridge — проверить, не остался ли процесс `-query` или запрос с большим таймаутом; при необходимости `sh /data/opt/quasar-bridge/app/control.sh restart`. Зависший триггер `[none]` без аренды Soloist вернёт сам в течение ~2 с.
+
+
+## 15. Длинная фраза обрывается примерно на 20 секунде
+
+**Симптом:** если говорить без пауз дольше ~20 секунд, Алиса перестаёт слушать, отвечает на обрезанную фразу (или переспрашивает), хотя пользователь ещё говорит.
+
+**Причина:** это не Quasar Bridge и не endpointing облака Яндекса. В `maind` работает локальный recognizer (`local_request`/`local_recognizer.cpp`), у которого стоит таймер записи 20 000 мс; в `/data/quasar/daemons_logs/maind.log` видно:
+
+```text
+[local_recognizer.cpp:209] onTimeout recordingTimer = 20000 ms.
+[hybrid_request.cpp:653] onRequestEvent RECOGNITION_DONE_LOCAL -> []
+```
+
+После этого `maind` сам завершает запись и отправляет `RECOGNITION_DONE_LOCAL`; в ту же миллисекунду В Bridge приходит финальный `AsrResult` (`native_asr_final`), и облачный ASR возвращает только успевший распознаться кусок. В `quasar.cfg` при этом `aliced.vadEnabled=false`, то есть локальный VAD не используется; ограничение задаёт именно `recordingTimer` локального recognizer'а в `maind`.
+
+**Что не помогает:** настройки Quasar Bridge (`listen_after_reply`, `local_progress`, `dialogue_context`) на это не влияют — Bridge прозрачно проксирует аудио и видит уже готовый `AsrResult`. После ответа `ShouldListen=true` снова открывает микрофон, но текущая длинная фраза уже обрезана.
+
+**Workaround:** делать короткую паузу до ~15–18 секунд или разбивать длинную мысль на две фразы. Для снятия лимита нужно менять таймер в прошивке (`maind`/`aliced`: `recordingTimeout`, по умолчанию 20 с); это изменение системного конфига/бинарника прошивки, а не Bridge, и без проверки на живом голосе его лучше не применять.
+
+**Диагностика на колонке:**
+
+```sh
+grep -h 'recordingTimer\|RECOGNITION_DONE_LOCAL' /data/quasar/daemons_logs/maind.log*
+grep -h 'native_asr_final\|native_route_decision' /data/opt/quasar-bridge/service.log | tail -20
+```

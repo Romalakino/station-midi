@@ -68,6 +68,27 @@ func (s *Store) Replay(ctx context.Context, ticket Ticket) (ReplaySnapshot, bool
 	return out, out.Question != ""
 }
 
+// History returns the delivered conversation transcript, including cloud
+// answers kept outside automatic local routing context. Generation uses it
+// when local turns are empty or are a suffix of this full transcript.
+func (s *Store) History(ctx context.Context, ticket Ticket) ([]llm.Message, bool, bool) {
+	if s == nil || !s.cfg.Enabled || ticket.replay == nil {
+		return nil, false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.current(ctx, ticket) || s.now().Sub(ticket.replay.at) >= time.Duration(s.cfg.TTLSeconds)*time.Second {
+		return nil, false, false
+	}
+	var messages []llm.Message
+	private := false
+	for _, t := range ticket.replay.turns {
+		private = private || t.private
+		messages = append(messages, llm.Message{Role: "user", Content: t.user}, llm.Message{Role: "assistant", Content: t.answer})
+	}
+	return messages, private, len(messages) > 0
+}
+
 func (s *Store) trimReplay(turns []turn) []turn {
 	chars := 0
 	for _, t := range turns {

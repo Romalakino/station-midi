@@ -81,7 +81,7 @@ QB передаёт исходный запрос/`ContinueRequest` в Янде�
 
 ### 3.4. Маршрут `llm`
 
-1. `Engine.Fallback` собирает сообщения: системный промпт `llm_system_prompt` + инструкции TTS + история диалога (`dialogue_context`: TTL 600 с, до 8 реплик, до 12000 символов) + текст пользователя. Префиксы-обращения из `llm_strip_prefixes` удаляются только из исходящего запроса.
+1. `Engine.Fallback` собирает сообщения: системный промпт `llm_system_prompt` + инструкции TTS + история диалога (`dialogue_context`: TTL 600 с, до 8 реплик, до 12000 символов) + текст пользователя. Если локальная история пуста или является суффиксом полной ленты, используется replay-лента `dialogue.Store.History`, куда попадают и ответы облака (`yandex`): поэтому уточнение после ответа Алисы сохраняет тему при переходе `yandex`→`llm`. Префиксы-обращения из `llm_strip_prefixes` удаляются только из исходящего запроса.
 2. Вызывается `assistant.Agent` (так как `assistant_tools.enabled=true`). Агент делает запрос к LLM через `internal/llm` в формате `chat_completions`:
    - URL: `llm_base_url = https://api.deepseek.com/v1`;
    - модель: `deepseek-flash`;

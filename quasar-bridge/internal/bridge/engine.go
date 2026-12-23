@@ -231,15 +231,20 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	if !e.dialogue().Current(ctx, ticket) {
 		return r, context.Canceled
 	}
+	history, private := snapshot.Messages, snapshot.PrivateHistory
+	if replay, replayPrivate, ok := e.dialogue().History(ctx, ticket); ok {
+		if len(history) == 0 || hasSuffixMessages(replay, history) {
+			history, private = replay, private || replayPrivate
+		}
+	}
 	system := e.SystemPrompt
 	if strings.TrimSpace(system) == "" {
 		system = defaultSystemPrompt
 	}
 	messages := []llm.Message{{Role: "system", Content: system + e.ttsInstructions()}}
-	messages = append(messages, snapshot.Messages...)
+	messages = append(messages, history...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	messages = e.modelMessages(messages)
-	private := snapshot.PrivateHistory
 	var answer string
 	var err error
 	if contextual, ok := answerer.(interface {
@@ -262,6 +267,19 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	}
 	return r, nil
 }
+func hasSuffixMessages(full, suffix []llm.Message) bool {
+	if len(suffix) == 0 || len(full) < len(suffix) {
+		return false
+	}
+	offset := len(full) - len(suffix)
+	for i := range suffix {
+		if full[offset+i].Role != suffix[i].Role || full[offset+i].Content != suffix[i].Content {
+			return false
+		}
+	}
+	return true
+}
+
 func containsOne(text string, needles []string) bool {
 	for _, s := range needles {
 		if strings.Contains(text, s) {

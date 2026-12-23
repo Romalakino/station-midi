@@ -163,3 +163,18 @@ func TestSkipEmptyDoesNotExtendExpiryOrUndoActions(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoryIncludesCloudTurnsOutsideLocalView(t *testing.T) {
+	s := New(DefaultConfig())
+	ctx := WithSpeaker(t.Context(), "a")
+	_, first := s.Begin(ctx)
+	s.CaptureReplay(ctx, first, "Скромник?", "Аномальный объект.", true, false, false, false)
+	_, second := s.Begin(ctx)
+	history, private, ok := s.History(ctx, second)
+	if !ok || private || len(history) != 2 || history[0].Role != "user" || history[1].Content != "Аномальный объект." {
+		t.Fatalf("history=%+v private=%v ok=%v", history, private, ok)
+	}
+	if len(s.View(ctx).Messages) != 0 {
+		t.Fatal("cloud history changed local routing view")
+	}
+}
